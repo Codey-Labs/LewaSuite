@@ -9,19 +9,15 @@ permissions:
   contents: write
 
 jobs:
-  sync:
+  cleanup:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch files
+      - name: Remove macOS metadata files and this workflow
         run: |
-          curl -fsSL --retry 5 --retry-delay 3 "https://litter.catbox.moe/oi0jan.tgz" -o /tmp/lewa.tgz
-          echo "20f4f8fee83488ca05bdf226b535861f554262bb86b0537701afd2ae8db71b8e  /tmp/lewa.tgz" | sha256sum -c -
-          tar -xzf /tmp/lewa.tgz -C .
-      - name: Commit
-        run: |
+          git ls-files | grep -E '(^|/)\._' | xargs -r git rm -f
+          git rm -f .github/workflows/sync-lewa.yml
           git config user.name "Codey-Labs"
           git config user.email "155098524+Codey-Labs@users.noreply.github.com"
-          git add LewaBox LewaParser
-          git commit -m "Add LewaBox and LewaParser modules"
+          git commit -m "Remove macOS metadata files and temporary workflow"
           git push
