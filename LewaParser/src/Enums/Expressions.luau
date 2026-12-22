@@ -1,0 +1,25 @@
+local createEnum = require(script.Parent.Parent.Support.Enum)
+
+return createEnum("Expressions", {
+	"Number",
+	"Integer",
+	"String",
+	"Bool",
+	"Nil",
+	"InterpolatedString",
+	"Local",
+	"Global",
+	"Call",
+	"Function",
+	"Table",
+	"Binary",
+	"Unary",
+	"Parentheses",
+	"IfElse",
+	"ConditionalBinding",
+	"TypeCast",
+	"Field",
+	"Index",
+	"Varargs",
+	"Error",
+})

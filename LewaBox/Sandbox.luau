@@ -1,0 +1,3298 @@
+--!strict
+--!optimize 2
+--[[
+????????????????????????????????????????????????????????????????????????????????
+?  LewaBox.Sandbox                                                            ?
+?  The core sandboxing class. Handles value poisoning, blacklisting,           ?
+?  whitelisting, redirections, restrictions, module management, environment    ?
+?  injection, lifecycle signals, profiling, typed execution, and now          ?
+?  includes Instance tracking, Connection tracking, and Metamethod hooks.     ?
+????????????????????????????????????????????????????????????????????????????????
+--]]
+
+--=====================
+--// SETUP
+--=====================
+
+local PublicMethods, PrivateMethods = {}, {}
+local PublicAPI, PrivateAPI = { __index = PublicMethods }, { __index = PrivateMethods }
+
+local Private = setmetatable({} :: { [Sandbox]: SandboxPrivate }, { __mode = "k" })
+
+local Exposed = {}
+
+--=====================
+--// TYPES
+--=====================
+
+type Private = {
+	_id                : string,
+	_tag               : string?,
+	_verbose           : boolean,
+	_startTime         : number,
+	_poisonMap         : Types.PoisonMap,
+	_imported          : { [any]: any },
+	_exported          : { [any]: any },
+	_blacklist         : { [any]: boolean | string },
+	_classBlacklist    : { [string]: boolean | string },
+	_classTypeBlacklist: { [string]: boolean | string },
+	_rootBlacklist     : { [Instance]: boolean | string },
+	_globalBlacklist   : { [string]: boolean },
+	_restrictedValues  : { [any]: Types.RestrictionEntry },
+	_timeoutSeconds : number?,
+	_timeoutMessage : string?,
+	_timeoutThread   : thread?,  -- the hook-watched thread, stored so we can clear the hook
+	_datatypeHooks : { [string]: { [string]: Types.MetamethodHook } },
+	_cloneTracker : boolean,
+	_restrictedReturns : { [any]: boolean },
+	_restrictedPatterns: { [string]: string },
+	_redirections      : { [any]: Types.RedirectionEntry },
+	_tracked           : Types.TrackedValues,
+	_filterMode        : Types.FilterMode,
+	_requireMode       : Types.RequireMode,
+	_requireHook       : Types.RequireHook?,
+	_modules           : { [any]: any },
+	_executor          : Types.ExecutorFn?,
+	_restrictMatch     : { Types.RestrictMatchEntry },
+	_memoryLimitBytes  : number?,
+	_instructionLimit  : number?,
+	_memoryBaseline    : number?,
+	_memoryCheckCounter: number,
+	_tickSeq           : number,
+	_timeoutStart      : number?,
+	_timeoutCheckCounter: number,
+	_readonlyGlobals   : boolean,
+	_assetRequires     : boolean,
+	_defaultsRestricted: boolean,
+	_defaultsRedirected: boolean,
+	_emulatedScript    : Instance?,
+	_emulationEvents   : { RBXScriptConnection }?,
+	_profilingEnabled  : boolean,
+	_callCount         : number,
+	_instructionCount  : number,
+	_runDepth          : number,
+	_executionTime     : number,
+	_executionCount    : number,
+	_errorCount        : number,
+	_poisonMetatable   : { [string]: any },
+	BaseEnvironment    : any,
+	_activity          : any,
+	_runner            : any,
+	_activityEnabled   : boolean,
+	_executorResults   : { any }?,
+	_originalExecutor  : Types.ExecutorFn?,
+	_usingDefaultEnv   : boolean,
+	_safeGlobals       : { [string]: (...any) -> ...any }?,
+	_envProxies        : { [any]: boolean },
+	_helperNonce       : string,
+	_tickHelperName    : string,
+	_packHelperName    : string,
+	_tickHelper        : () -> (),
+	_packHelper        : (...any) -> { any },
+
+	-- New tracking fields
+	_trackInstances    : boolean,
+	_trackConnections  : boolean,
+	_createdInstances  : { [Instance]: boolean },
+	_accessedInstances : { [Instance]: boolean },
+	_trackedConnections: { [RBXScriptConnection]: boolean },
+	_metamethodHooks   : { [Instance]: { [string]: Types.MetamethodHook } },
+	_defaultRedirectionKeys: { [any]: boolean },
+	_installingDefaults: boolean,
+}
+
+export type Sandbox = typeof(setmetatable({} :: Public, PublicAPI))
+type SandboxPrivate = typeof(setmetatable({} :: Private, PrivateAPI))
+
+--=====================
+--// IMPORTS
+--=====================
+
+local Types       = require(script.Parent:WaitForChild("Types"))
+local Reflector   = require(script.Parent:WaitForChild("Reflector"))
+local Environment = require(script.Parent:WaitForChild("Environment"))
+local Activity    = require(script.Parent:WaitForChild("Activity"))
+local Runner      = require(script.Parent:WaitForChild("Runner"))
+local Flux        = require(script.Parent:WaitForChild("Flux"))
+local OathLib     = require(script.Parent:WaitForChild("Oath"))
+local LuauParser  = require(script.Parent:WaitForChild("LuauParser"))
+
+type Signal<T...> = Flux.Signal<T...>
+type Oath<T> = OathLib.Oath<T>
+
+type Public = {
+	Terminated   : boolean | string,
+	IsTerminated : boolean,
+	OnTerminate  : Signal<string | boolean>,
+	OnUnterminate: Signal<>,
+	OnError      : Signal<string>,
+	OnExecute    : Signal<string?>,
+}
+
+local Enums           = Types.Enums
+local FilterModeEnum  = Enums.FilterMode
+local RequireModeEnum = Enums.RequireMode
+local ReportFmtEnum   = Enums.ReportFormat
+
+local FILTER_MODE_TO_NAME = {
+	[FilterModeEnum.Blacklist] = 'Blacklist',
+	[FilterModeEnum.Whitelist] = 'Whitelist',
+}
+local FILTER_MODE_FROM_NAME = {
+	Blacklist = FilterModeEnum.Blacklist,
+	Whitelist = FilterModeEnum.Whitelist,
+}
+local REQUIRE_MODE_TO_NAME = {
+	[RequireModeEnum.Disable] = 'Disable',
+	[RequireModeEnum.Vanilla] = 'Vanilla',
+	[RequireModeEnum.Roblox] = 'Roblox',
+	[RequireModeEnum.Custom] = 'Custom',
+}
+local REQUIRE_MODE_FROM_NAME = {
+	Disable = RequireModeEnum.Disable,
+	Vanilla = RequireModeEnum.Vanilla,
+	Roblox = RequireModeEnum.Roblox,
+	Custom = RequireModeEnum.Custom,
+}
+
+-- Sentinel values
+local DO_NOT_IMPORT_OR_EXPORT = newproxy() :: never
+local BLACKLIST_EXCEPTION     = newproxy() :: never
+
+-- Weak metatables
+local WEAK_KEYS   = table.freeze({ __mode = "k" })
+local WEAK_VALUES = table.freeze({ __mode = "v" })
+local WEAK_BOTH   = table.freeze({ __mode = "kv" })
+
+-- Primitive type IDs
+local PRIMITIVE_IDS: { [string]: number } = table.freeze({
+	string  = 1,
+	boolean = 2,
+	number  = 3,
+	["nil"] = 4,
+	vector  = 5,
+})
+
+local DEFAULT_SAFE_GLOBALS: { string } = table.freeze({
+	"_VERSION",
+	"assert", "error", "getmetatable", "setmetatable", "ipairs", "pairs", "next", "pcall", "xpcall",
+	"print", "warn", "rawequal", "rawget", "rawlen", "rawset", "select", "tonumber", "tostring", "type", "typeof", "unpack",
+	"bit32", "buffer", "coroutine", "math", "os", "string", "table", "utf8", "vector",
+	"task", "wait", "delay", "tick", "time", "elapsedTime",
+	"Axes", "BrickColor", "CFrame", "Color3", "ColorSequence", "ColorSequenceKeypoint", "DateTime", "Enum", "Faces",
+	"FloatCurveKey", "Font", "NumberRange", "NumberSequence", "NumberSequenceKeypoint", "OverlapParams", "PathWaypoint",
+	"PhysicalProperties", "Random", "Ray", "RaycastParams", "RaycastResult", "Rect", "Region3", "Region3int16",
+	"RotationCurveKey", "TweenInfo", "UDim", "UDim2", "Vector2", "Vector2int16", "Vector3", "Vector3int16",
+})
+
+local DEFAULT_BLOCKED_GLOBALS: { string } = table.freeze({
+	"game", "workspace", "script", "shared", "_G", "Instance", "debug",
+	"getfenv", "setfenv", "loadstring", "load", "newproxy", "collectgarbage",
+})
+
+local ISOLATED_LIBRARY_GLOBALS: { [string]: boolean } = table.freeze({
+	bit32 = true,
+	buffer = true,
+	coroutine = true,
+	math = true,
+	os = true,
+	string = true,
+	table = true,
+	task = true,
+	utf8 = true,
+	vector = true,
+})
+
+-- Mutable typeof names
+local MUTABLE_TYPES: { [string]: boolean } = table.freeze({
+	userdata = true,
+	table    = true,
+})
+
+-- Alias for table functions to avoid global lookup issues
+local _unpack = table.unpack
+local _insert = table.insert
+local _remove = table.remove
+local _clear = table.clear
+local _freeze = table.freeze
+local _pack = table.pack
+local _select = select
+local _hostGetfenv = getfenv
+local _hostSetfenv = setfenv
+local _moduleEnv = _hostGetfenv()
+local _HELPER_NONCE = string.gsub(tostring({}), "%W", "")
+
+local prepareExecutionEnv: (Sandbox, SandboxPrivate, any?) -> any
+
+local function sanitizeGlobalValue(priv: SandboxPrivate, name: string, value: any): any
+	if type(value) == "function" and priv._safeGlobals then
+		local safe = priv._safeGlobals[name]
+		if safe then
+			return safe
+		end
+	end
+	return value
+end
+
+--=====================
+--// PRIVATE HELPERS
+--=====================
+
+local function _realOf(poisonMap: Types.PoisonMap, value: any): any
+	local real = poisonMap.Real[value]
+	return real ~= nil and real or value
+end
+
+local _idCounter = 0
+local function _newId(): string
+	_idCounter += 1
+	return string.format("LewaBox-%d-%d", os.time(), _idCounter)
+end
+
+--=====================
+--// CONSTRUCTOR
+--=====================
+
+local SERIALIZE_VERSION = 1
+
+-- Primitive deep-copy: only keeps values that survive JSON / DataStore round-trips.
+-- Silently drops functions, userdata, threads, and any circular refs.
+local function serializableValue(value: any, depth: number, seen: { [any]: boolean }?): any
+	if depth > 32 then return nil end
+	local t = type(value)
+	if t == "string" or t == "number" or t == "boolean" then
+		return value
+	elseif t == "table" then
+		seen = seen or {}
+		if seen[value] then return nil end
+		seen[value] = true
+		local copy: { [any]: any } = {}
+		local isArray = true
+		local maxN = 0
+		for k in pairs(value) do
+			if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+				isArray = false
+			else
+				if k > maxN then maxN = k end
+			end
+		end
+		-- If sparse or mixed, treat as dictionary
+		for k, v in pairs(value) do
+			if type(k) == "string" or type(k) == "number" then
+				local sv = serializableValue(v, depth + 1, seen)
+				if sv ~= nil then
+					copy[k] = sv
+				end
+			end
+		end
+		return next(copy) ~= nil and copy or nil
+	end
+	-- functions, userdata, thread, nil → not serializable
+	return nil
+end
+
+local function deserializeFilterMap(raw: { [string]: any }): { [string]: any }
+	local out: { [string]: any } = {}
+	for k, v in pairs(raw) do
+		if v == "__exception__" then
+			out[k] = BLACKLIST_EXCEPTION
+		else
+			out[k] = v
+		end
+	end
+	return out
+end
+
+-- Internal helper, not exposed on PublicMethods
+local function executeWithTimeout(self, priv, fn, ...)
+	local timeoutMsg = priv._timeoutMessage
+		or string.format("LewaBox: execution timed out after %gs", priv._timeoutSeconds)
+	local state: { done: boolean, results: { any }? } = { done = false }
+	local startTime = os.clock()
+	local prevStart = priv._timeoutStart
+	priv._timeoutStart = startTime
+	priv._timeoutCheckCounter = 0
+	local workerThread = task.spawn(function(...: any)
+		local results = _pack(pcall(priv._runner.ExecuteFunction, priv._runner, fn, ...))
+		state.results = results
+		state.done = true
+	end, ...)
+
+	while not state.done do
+		if (os.clock() - startTime) >= (priv._timeoutSeconds or 0) then
+			self:Terminate(timeoutMsg)
+			priv._timeoutStart = prevStart
+			if workerThread and coroutine.status(workerThread) ~= "dead" then
+				pcall(coroutine.close, workerThread)
+			end
+			error(timeoutMsg, 0)
+		end
+		task.wait(0.01)
+	end
+
+	priv._timeoutStart = prevStart
+	local results = state.results :: { any }
+	if not results[1] then
+		error(results[2], 0)
+	end
+	return _unpack(results, 2, results.n)
+end
+
+--=====================
+--// RESOURCE LIMIT HELPERS
+--=====================
+
+local function _lineStarts(code: string): { number }
+	local starts: { number } = { 1 }
+	local pos = 1
+	while true do
+		local nl = string.find(code, "\n", pos, true)
+		if not nl then break end
+		table.insert(starts, nl + 1)
+		pos = nl + 1
+	end
+	return starts
+end
+
+local function _positionToByte(starts: { number }, loc: any, len: number): number?
+	if type(loc) ~= "table" then return nil end
+	local line = loc.line
+	local column = loc.column
+	if type(line) ~= "number" or type(column) ~= "number" then return nil end
+	local start = starts[line + 1]
+	if not start then return nil end
+	local p = start + column
+	if p < 1 or p > len + 1 then return nil end
+	return p
+end
+
+local function _collectInstrumentPositions(root: any, positions: { number }, seenNodes: { [any]: boolean }, seenPos: { [number]: boolean }, starts: { number }, len: number): ()
+	local walk: (any) -> ()
+	walk = function(node: any): ()
+		if type(node) ~= "table" then return end
+		if seenNodes[node] then return end
+		seenNodes[node] = true
+
+		local kind = node.kind
+		if kind == "StatWhile" or kind == "StatRepeat" or kind == "StatFor" or kind == "StatForIn" or kind == "ExprFunction" then
+			local body = node.body
+			local loc = type(body) == "table" and body.location or nil
+			local p = _positionToByte(starts, type(loc) == "table" and loc.begin or nil, len)
+			if p and not seenPos[p] then
+				seenPos[p] = true
+				table.insert(positions, p)
+			end
+		end
+
+		for key, value in pairs(node) do
+			if type(value) == "table" and key ~= "parent" and key ~= "cstNode" and key ~= "tokens" and key ~= "local" and key ~= "upvalue" then
+				walk(value)
+			end
+		end
+	end
+	walk(root)
+end
+
+local function _instrumentUserCode(priv: SandboxPrivate, code: string, tickGlobalName: string): (string, string, string)
+	local ok, result = LuauParser.parse(code)
+	if not ok then
+		local msg = "invalid syntax"
+		if type(result) == "table" then
+			local first = (result :: any).errors and (result :: any).errors[1]
+			if type(first) == "table" and first.message ~= nil then
+				msg = tostring(first.message)
+			end
+		elseif result ~= nil then
+			msg = tostring(result)
+		end
+		error("LewaBox: failed to instrument code: " .. msg, 0)
+	end
+
+	local starts = _lineStarts(code)
+	local positions: { number } = {}
+	_collectInstrumentPositions((result :: any).root, positions, {}, {}, starts, #code)
+	table.sort(positions)
+
+	priv._tickSeq += 1
+	local suffix = priv._helperNonce .. "_" .. tostring(priv._tickSeq)
+	local stepLocal = "__LewaBoxStep_" .. suffix
+	local packLocal = "__LewaBoxReturn_" .. suffix
+
+	local pieces: { string } = {}
+	local cursor = 1
+	for _, p in ipairs(positions) do
+		pieces[#pieces + 1] = string.sub(code, cursor, p - 1)
+		pieces[#pieces + 1] = " " .. stepLocal .. "() "
+		cursor = p
+	end
+	pieces[#pieces + 1] = string.sub(code, cursor)
+	local body = table.concat(pieces)
+
+	local instrumented = "local " .. stepLocal .. " = " .. tickGlobalName .. "; " .. stepLocal .. "(); " .. body
+	local packed = "local " .. packLocal .. " = " .. priv._packHelperName .. "; return " .. packLocal .. "((function(...) " .. instrumented .. "\nend)(...))"
+	return packed, stepLocal, packLocal
+end
+
+local function limitTick(self: Sandbox, priv: SandboxPrivate): ()
+	local limit = priv._instructionLimit
+	if limit then
+		local count = priv._instructionCount + 1
+		priv._instructionCount = count
+		if count > limit then
+			self:Terminate('Instruction limit exceeded')
+		end
+	end
+	local memLimit = priv._memoryLimitBytes
+	if memLimit then
+		local baseline = priv._memoryBaseline
+		if not baseline then
+			baseline = gcinfo() * 1024
+			priv._memoryBaseline = baseline
+		end
+		if (gcinfo() * 1024) - baseline > memLimit then
+			self:Terminate('Memory limit exceeded')
+		end
+	end
+	local timeoutSeconds = priv._timeoutSeconds
+	if timeoutSeconds and priv._timeoutStart then
+		if (os.clock() - priv._timeoutStart) >= timeoutSeconds then
+			local msg = priv._timeoutMessage
+				or string.format('LewaBox: execution timed out after %gs', timeoutSeconds)
+			self:Terminate(msg)
+		end
+	end
+	if self.Terminated then
+		self:CheckTermination()
+	end
+end
+
+local function _packEnvelope(...: any): { any }
+	local n = _select("#", ...)
+	local packed = { ... }
+	packed.n = n
+	return packed
+end
+
+local function _setGuardHelper(envTable: any, name: string, value: any): ()
+	local ok = pcall(Environment.SetInternal, envTable, name, value)
+	if not ok then
+		error("LewaBox: failed to install internal execution helper", 0)
+	end
+end
+
+local function buildPoisonMetatable(priv: SandboxPrivate, self: Sandbox): { [string]: any }
+	local poisonMap = priv._poisonMap
+	local real_map  = poisonMap.Real
+	local imported  = priv._imported
+
+	local function doImport(value: any, _index: any): any
+		local prim = type(value)
+		if prim == "function" or prim == "table" or prim == "userdata" then
+			return value
+		end
+		return value
+	end
+
+	local metatable = {
+		__index = function(object: any, index: any): any
+			self:CheckTermination()
+
+			local real = real_map[object]
+			if not real then
+				real = object
+			end
+
+			local value: any
+
+			-- Per-instance hooks first
+			local hooks = priv._metamethodHooks[real]
+			if hooks and hooks.__index then
+				local original = function(obj: any, idx: any): any
+					if type(real) == "table" then
+						local val = rawget(real, idx)
+						if val == nil then val = real[idx] end
+						return val
+					end
+					return real[idx]
+				end
+
+				local hookResult = hooks.__index(original, object, index)
+
+				if priv._activityEnabled then priv._activity:Track('Get', object, index, hookResult) end
+				if priv._trackInstances and typeof(real) == "Instance" then
+					priv._accessedInstances[real] = true
+				end
+
+				if type(hookResult) == "function" then
+					local rawFn = hookResult
+					return function(...)
+						local args = _pack(...)
+						for i = 1, args.n do
+							local r = real_map[args[i]]
+							if r ~= nil then args[i] = r end
+						end
+						local results = _pack(rawFn(table.unpack(args, 1, args.n)))
+						for i = 1, results.n do
+							if results[i] ~= nil then
+								if priv._trackInstances and index == "Clone" and typeof(results[i]) == "Instance" then
+									priv._createdInstances[results[i]] = true
+								end
+								results[i] = self:Poison(results[i])
+							end
+						end
+						return table.unpack(results, 1, results.n)
+					end
+				end
+
+				return self:Poison(hookResult, nil, 0)
+			end
+
+			-- Datatype hooks (fires for any instance matching a class name)
+			if typeof(real) == "Instance" then
+				local real_inst = real :: Instance
+				for dtClassName, dtHooks in pairs(priv._datatypeHooks) do
+					if real_inst:IsA(dtClassName) and dtHooks.__index then
+						local original = function(obj: any, idx: any): any
+							return real_inst[idx]
+						end
+
+						local hookResult = dtHooks.__index(original, object, index)
+
+						if priv._activityEnabled then priv._activity:Track('Get', object, index, hookResult) end
+						if priv._trackInstances then
+							priv._accessedInstances[real_inst] = true
+						end
+
+						if type(hookResult) == "function" then
+							local rawFn = hookResult
+							return function(...)
+								local args = _pack(...)
+								for i = 1, args.n do
+									local r = real_map[args[i]]
+									if r ~= nil then args[i] = r end
+								end
+								local results = _pack(rawFn(table.unpack(args, 1, args.n)))
+								for i = 1, results.n do
+									if results[i] ~= nil then
+										if priv._trackInstances and index == "Clone" and typeof(results[i]) == "Instance" then
+											priv._createdInstances[results[i]] = true
+										end
+										results[i] = self:Poison(results[i])
+									end
+								end
+								return table.unpack(results, 1, results.n)
+							end
+						end
+
+						return self:Poison(hookResult, nil, 0)
+					end
+				end
+			end
+
+			-- Default path
+			if real then
+				value = real[index]
+			else
+				value = rawget(object, index)
+			end
+
+			local vtype = type(value)
+			if vtype == "function" then
+				if typeof(real) == "Instance" then
+					local rawFn = value
+					local capturedIndex = index
+					local wrapper = function(...)
+						local args = _pack(...)
+						for i = 1, args.n do
+							local r = real_map[args[i]]
+							if r ~= nil then args[i] = r end
+						end
+						local results = _pack(rawFn(table.unpack(args, 1, args.n)))
+						for i = 1, results.n do
+							if results[i] ~= nil then
+								if priv._trackInstances and capturedIndex == "Clone" and typeof(results[i]) == "Instance" then
+									priv._createdInstances[results[i]] = true
+								end
+								results[i] = self:Poison(results[i])
+							end
+						end
+						return table.unpack(results, 1, results.n)
+					end
+
+					if priv._trackInstances and typeof(real) == "Instance" then
+						priv._accessedInstances[real] = true
+					end
+					if priv._activityEnabled then priv._activity:Track('Get', object, index, wrapper) end
+
+					return wrapper
+				elseif not MUTABLE_TYPES[typeof(real)] then
+					value = doImport(value, index)
+				end
+			elseif vtype == "table" then
+				value = doImport(value, index)
+			end
+
+			if imported[real] then
+				value = doImport(value, index)
+			end
+
+			if priv._trackInstances and typeof(real) == "Instance" then
+				priv._accessedInstances[real] = true
+			end
+
+			if priv._activityEnabled then priv._activity:Track('Get', object, index, value) end
+			return self:Poison(value, nil, 0)
+		end,
+
+		__newindex = function(object: any, index: any, value: any): ()
+			self:CheckTermination()
+
+			local real = real_map[object]
+			if not real then
+				real = object
+			end
+
+			-- Per-instance hooks first
+			local hooks = priv._metamethodHooks[real]
+			if hooks and hooks.__newindex then
+				local original = function(obj: any, idx: any, val: any): ()
+					if real then
+						real[idx] = val
+					elseif type(obj) == "table" then
+						rawset(obj, idx, val)
+					end
+				end
+				hooks.__newindex(original, object, index, value)
+				return
+			end
+
+			-- Datatype hooks
+			if typeof(real) == "Instance" then
+				local real_inst = real :: Instance
+				for dtClassName, dtHooks in pairs(priv._datatypeHooks) do
+					if real_inst:IsA(dtClassName) and dtHooks.__newindex then
+						local original = function(obj: any, idx: any, val: any): ()
+							real_inst[idx] = val
+						end
+						dtHooks.__newindex(original, object, index, value)
+						return
+					end
+				end
+			end
+
+			-- Default path
+			local realValue = real_map[value]
+			if realValue ~= nil then
+				value = realValue
+			end
+
+			if not imported[value] then
+				imported[value] = DO_NOT_IMPORT_OR_EXPORT :: any
+			end
+			if not priv._exported[value] then
+				priv._exported[value] = DO_NOT_IMPORT_OR_EXPORT :: any
+			end
+
+			if priv._trackInstances and typeof(real) == "Instance" then
+				priv._accessedInstances[real] = true
+			end
+
+			if priv._activityEnabled then priv._activity:Track('Set', object, index, value) end
+
+			if real then
+				real[index] = value
+				return
+			end
+
+			if type(object) == "table" then
+				rawset(object, index, value)
+			end
+		end,
+	}
+
+	local metamethods = {
+		"__tostring", "__call", "__concat", "__add", "__sub", "__mul",
+		"__div", "__idiv", "__mod", "__pow", "__unm", "__eq", "__lt",
+		"__le", "__len", "__iter"
+	}
+
+	for _, mm in ipairs(metamethods) do
+		metatable[mm] = function(...)
+			local args = _pack(...)
+			local object = args[1]
+
+			self:CheckTermination()
+
+			local real = real_map[object]
+			if not real then
+				real = object
+			end
+
+			local unwrapped = {}
+			for i = 1, args.n do
+				local r = real_map[args[i]]
+				unwrapped[i] = r ~= nil and r or args[i]
+			end
+
+			-- Per-instance hooks first
+			local hooks = priv._metamethodHooks[real]
+			if hooks and hooks[mm] then
+				local original = function(realObj: any, ...: any): any
+					local default = Reflector.new(realObj)
+					return default[mm](...)
+				end
+				return hooks[mm](original, table.unpack(unwrapped, 1, args.n))
+			end
+
+			-- Datatype hooks
+			if typeof(real) == "Instance" then
+				local real_inst = real :: Instance
+				for dtClassName, dtHooks in pairs(priv._datatypeHooks) do
+					if real_inst:IsA(dtClassName) and dtHooks[mm] then
+						local original = function(realObj: any, ...: any): any
+							local default = Reflector.new(realObj)
+							return default[mm](...)
+						end
+						return dtHooks[mm](original, table.unpack(unwrapped, 1, args.n))
+					end
+				end
+			end
+
+			-- Default fallback
+			local default = Reflector.new(real)
+			local startIndex = 1
+			if mm == "__call" then
+				startIndex = 2
+			end
+			return self:Poison(default[mm](table.unpack(unwrapped, startIndex, args.n)))
+		end
+	end
+
+	return metatable
+end
+
+--=====================
+--// PUBLIC METHODS
+--=====================
+
+function PublicMethods:IsGlobalBlacklisted(name: string): boolean
+	local priv = Private[self]
+	return priv._globalBlacklist[name] == true
+end
+
+function PublicMethods:GetId(): string
+	local priv = Private[self]
+	return priv._id
+end
+
+function PublicMethods:Tag(name: string): ()
+	local priv = Private[self]
+	priv._tag = name
+end
+
+function PublicMethods:GetTag(): string?
+	local priv = Private[self]
+	return priv._tag
+end
+
+function PublicMethods:SetVerbose(state: boolean): ()
+	local priv = Private[self]
+	priv._verbose = state
+end
+
+-- Execution
+function PublicMethods:LoadFunction(fn: (...any) -> ...any): (...any)
+	local priv = Private[self]
+	return self:Export(priv.BaseEnvironment:Apply(fn))
+end
+
+function PublicMethods:LoadString(code: string, env: Types.env?): ((...any) -> ...any)
+	local priv = Private[self]
+	assert(type(code) == "string", "LewaBox: LoadString expects a string")
+	PrivateMethods._checkRestrictMatch(priv, code)
+
+	local targetEnv = prepareExecutionEnv(self, priv, env)
+	local packedSource = _instrumentUserCode(priv, code, priv._tickHelperName)
+
+	local fn: (...any) -> ...any
+	if priv._executor then
+		local results = _pack(priv._executor(packedSource, targetEnv))
+		local first = results[1]
+		if type(first) ~= "function" then
+			local err = results[2]
+			if err == nil then err = "LewaBox: executor failed to load code" end
+			error(err, 2)
+		end
+		fn = first :: (...any) -> ...any
+		priv._executorResults = results
+	else
+		local result, err = loadstring(packedSource)
+		if not result then
+			error(err or 'LewaBox: failed to compile code', 0)
+		end
+		fn = result :: (...any) -> ...any
+		priv._executorResults = nil
+	end
+
+	local wrappedRaw = self:LoadFunction(fn)
+	_hostSetfenv(wrappedRaw, targetEnv)
+
+	local tickName = priv._tickHelperName
+	local packName = priv._packHelperName
+	local tickHelper = priv._tickHelper
+	local packHelper = priv._packHelper
+
+	local _type = type
+	local _error = error
+	local _pcall = pcall
+	local function wrapped(...: any): ...any
+		_setGuardHelper(targetEnv, tickName, tickHelper)
+		_setGuardHelper(targetEnv, packName, packHelper)
+		if priv._runDepth == 0 then
+			priv._instructionCount = 0
+		end
+		priv._runDepth += 1
+		local callOk, packed = _pcall(wrappedRaw, ...)
+		priv._runDepth -= 1
+		if not callOk then
+			_error(packed, 0)
+		end
+		if _type(packed) ~= "table" then
+			_error("LewaBox: executor returned an invalid result envelope", 0)
+		end
+		local count = (packed :: any).n
+		if _type(count) ~= "number" or count < 0 or count % 1 ~= 0 then
+			_error("LewaBox: executor returned an invalid result envelope", 0)
+		end
+		return _unpack(packed, 1, count)
+	end
+	_hostSetfenv(wrapped, targetEnv)
+	return wrapped
+end
+
+function PublicMethods:LoadStringPcall(code: string, env: Types.env?): (...any)
+	local wrapped = self:LoadString(code, env)
+
+	local function pcalledFunc(...: any): ...any
+		local ok, packed = pcall(function(...: any): any
+			return _pack(wrapped(...))
+		end, ...)
+		if ok then
+			return true, _unpack(packed, 1, packed.n or #packed)
+		end
+		return false, packed
+	end
+
+	return pcalledFunc
+end
+
+function PublicMethods:LoadFunctionPcall(fn: (...any) -> ...any): (...any)
+	local wrapped = self:LoadFunction(fn)
+
+	local function pcalledFunc(...: any): ...any
+		local ok, packed = pcall(function(...: any): any
+			return _pack(wrapped(...))
+		end, ...)
+		if ok then
+			return true, _unpack(packed, 1, packed.n or #packed)
+		end
+		return false, packed
+	end
+
+	return pcalledFunc
+end
+
+function PublicMethods:ExecuteFunction(fn: (...any) -> ...any, ...: any): ...any
+	local priv = Private[self]
+	local start = os.clock()
+
+	if not priv._suppressExecuteEvent then
+		self.OnExecute:Fire(nil)
+	end
+
+	if priv._runDepth == 0 then
+		priv._instructionCount = 0
+	end
+	local results: { any }
+	if priv._timeoutSeconds then
+		results = _pack(executeWithTimeout(self, priv, fn, ...))
+	else
+		results = _pack(priv._runner:ExecuteFunction(fn, ...))
+	end
+
+	if priv._profilingEnabled then
+		priv._executionTime += os.clock() - start
+		priv._executionCount += 1
+	end
+
+	return _unpack(results, 1, results.n)
+end
+
+function PublicMethods:ExecuteString(code: string, env: Types.env?, ...: any): ...any
+	local priv = Private[self]
+	local start = os.clock()
+	self.OnExecute:Fire(code)
+	PrivateMethods._checkRestrictMatch(priv, code)
+	local customEnv = env
+	local execArgs = _pack(...)
+	local originalEnv = priv.BaseEnvironment.env
+	local originalExecutorResults = priv._executorResults
+	local targetEnv = prepareExecutionEnv(self, priv, customEnv)
+	if customEnv then
+		priv.BaseEnvironment.env = targetEnv
+	end
+	local function restoreCustomEnv()
+		if customEnv then
+			priv.BaseEnvironment.env = originalEnv
+			priv._executorResults = originalExecutorResults
+		end
+	end
+	local loadOk, loadResults = pcall(function()
+		return _pack(self:LoadString(code, targetEnv))
+	end)
+	if not loadOk then
+		restoreCustomEnv()
+		error(loadResults, 0)
+	end
+	local loaded = loadResults[1]
+	priv._suppressExecuteEvent = true
+	local execOk, execResults = pcall(function()
+		return _pack(self:ExecuteFunction(function(...: any): ...any return loaded(...) end, _unpack(execArgs, 1, execArgs.n)))
+	end)
+	priv._suppressExecuteEvent = false
+	restoreCustomEnv()
+	if not execOk then
+		error(execResults, 0)
+	end
+	if priv._profilingEnabled then
+		priv._executionTime += os.clock() - start
+		priv._executionCount += 1
+	end
+	return _unpack(execResults, 1, execResults.n)
+end
+
+function PublicMethods:PcallFunction(fn: (...any) -> ...any, ...: any): (boolean, ...any)
+	local priv = Private[self]
+	local ok, results = pcall(function(...)
+		return _pack(self:ExecuteFunction(fn, ...))
+	end, ...)
+
+	if not ok then
+		priv._errorCount += 1
+		local errMsg = tostring(results)
+		self.OnError:Fire(errMsg)
+		return false, errMsg :: any
+	end
+
+	local packed = results :: { any }
+	return true, _unpack(packed, 1, packed.n or #packed)
+end
+
+function PublicMethods:PcallString(code: string, env: Types.env?, ...: any): (boolean, ...any)
+	local priv = Private[self]
+
+	for _, entry in ipairs(priv._restrictMatch :: { Types.RestrictMatchEntry }) do
+		if string.find(code, entry.k) then
+			priv._errorCount += 1
+			self.OnError:Fire(entry.err)
+			return false, entry.err :: any
+		end
+	end
+
+	local customEnv = env
+	local execArgs = _pack(...)
+	local originalEnv = priv.BaseEnvironment.env
+	local originalExecutorResults = priv._executorResults
+	local targetEnv = prepareExecutionEnv(self, priv, customEnv)
+
+	if customEnv then
+		priv.BaseEnvironment.env = targetEnv
+	end
+
+	local ok, results = pcall(function(...: any): any
+		local loadResults = _pack(self:LoadString(code, targetEnv))
+		local loaded = loadResults[1]
+		return _pack(self:ExecuteFunction(loaded, ...))
+	end, _unpack(execArgs, 1, execArgs.n))
+
+	if customEnv then
+		priv.BaseEnvironment.env = originalEnv
+		priv._executorResults = originalExecutorResults
+	end
+
+	if not ok then
+		priv._errorCount += 1
+		local errMsg = tostring(results)
+		self.OnError:Fire(errMsg)
+		return false, errMsg :: any
+	end
+
+	local packed = results :: { any }
+	return true, _unpack(packed, 1, packed.n or #packed)
+end
+
+function PublicMethods:GetExecutorExtras(): { any }?
+	local priv = Private[self]
+	return priv._executorResults
+end
+
+function PublicMethods:ClearExecutorExtras(): ()
+	local priv = Private[self]
+	priv._executorResults = nil
+end
+
+function PublicMethods:ExecuteFunctionAsync(fn: (...any) -> ...any, ...: any): Oath<any>
+	local priv = Private[self]
+	local args = _pack(...)
+	return OathLib.new(function(resolve: (...any) -> (), reject: (any) -> ()): ()
+		local ok, results = pcall(function()
+			return _pack(self:ExecuteFunction(fn, _unpack(args, 1, args.n)))
+		end)
+		if ok then
+			local packed = results :: { any }
+			resolve(_unpack(packed, 1, packed.n or #packed))
+		else
+			priv._errorCount += 1
+			local errMsg = tostring(results)
+			self.OnError:Fire(errMsg)
+			reject(errMsg)
+		end
+	end) :: Oath<any>
+end
+
+function PublicMethods:ExecuteStringAsync(code: string, env: Types.env?, ...: any): Oath<any>
+	local priv = Private[self]
+	local customEnv = env
+	local execArgs = _pack(...)
+
+	return OathLib.new(function(resolve: (...any) -> (), reject: (any) -> ()): ()
+		local prepOk, targetOrErr = pcall(function()
+			return prepareExecutionEnv(self, priv, customEnv)
+		end)
+		if not prepOk then
+			priv._errorCount += 1
+			local errMsg = tostring(targetOrErr)
+			self.OnError:Fire(errMsg)
+			reject(errMsg)
+			return
+		end
+		local targetEnv = targetOrErr
+		local loadOk, loadResults = pcall(function()
+			return _pack(self:LoadString(code, targetEnv))
+		end)
+		if not loadOk then
+			priv._errorCount += 1
+			local errMsg = tostring(loadResults)
+			self.OnError:Fire(errMsg)
+			reject(errMsg)
+			return
+		end
+
+		local loaded = loadResults[1]
+
+		task.spawn(function()
+			local ok, results = pcall(function()
+				return _pack(self:ExecuteFunction(function(...: any): ...any return loaded(...) end, _unpack(execArgs, 1, execArgs.n)))
+			end)
+
+			if ok then
+				local packed = results :: { any }
+				resolve(_unpack(packed, 1, packed.n or #packed))
+			else
+				priv._errorCount += 1
+				local errMsg = tostring(results)
+				self.OnError:Fire(errMsg)
+				reject(errMsg)
+			end
+		end)
+	end) :: Oath<any>
+end
+
+function PublicMethods:PcallStringAsync(code: string, env: Types.env?, ...: any): Oath<any>
+	local priv = Private[self]
+
+	for _, entry in ipairs(priv._restrictMatch :: { Types.RestrictMatchEntry }) do
+		if string.find(code, entry.k) then
+			priv._errorCount += 1
+			self.OnError:Fire(entry.err)
+			return OathLib.reject(entry.err)
+		end
+	end
+
+	local customEnv = env
+	local execArgs = _pack(...)
+
+	return OathLib.new(function(resolve: (...any) -> (), reject: (any) -> ()): ()
+		local prepOk, targetOrErr = pcall(function()
+			return prepareExecutionEnv(self, priv, customEnv)
+		end)
+		if not prepOk then
+			priv._errorCount += 1
+			local errMsg = tostring(targetOrErr)
+			self.OnError:Fire(errMsg)
+			reject(errMsg)
+			return
+		end
+		local targetEnv = targetOrErr
+		local loadOk, loadResults = pcall(function()
+			return _pack(self:LoadString(code, targetEnv))
+		end)
+		if not loadOk then
+			priv._errorCount += 1
+			local errMsg = tostring(loadResults)
+			self.OnError:Fire(errMsg)
+			reject(errMsg)
+			return
+		end
+
+		local loaded = loadResults[1]
+
+		task.spawn(function()
+			local ok, results = pcall(function()
+				return _pack(self:ExecuteFunction(function(...: any): ...any return loaded(...) end, _unpack(execArgs, 1, execArgs.n)))
+			end)
+
+			if ok then
+				local packed = results :: { any }
+				resolve(_unpack(packed, 1, packed.n or #packed))
+			else
+				priv._errorCount += 1
+				local errMsg = tostring(results)
+				self.OnError:Fire(errMsg)
+				reject(errMsg)
+			end
+		end)
+	end) :: Oath<any>
+end
+
+-- Executor
+function PublicMethods:SetExecutor(fn: Types.ExecutorFn): ()
+	assert(type(fn) == "function", "LewaBox: SetExecutor expects a function")
+	local priv = Private[self]
+	priv._executor = fn
+end
+
+function PublicMethods:ClearExecutor(): ()
+	local priv = Private[self]
+	priv._executor = nil
+end
+
+function PublicMethods:GetExecutor(): Types.ExecutorFn?
+	local priv = Private[self]
+	return priv._executor
+end
+
+-- Environment / Globals
+function PublicMethods:SetGlobal(name: string, value: any): ()
+	local priv = Private[self]
+	priv.BaseEnvironment:SetGlobal(name, sanitizeGlobalValue(priv, name, value))
+end
+
+function PublicMethods:GetGlobal(name: string): any
+	local priv = Private[self]
+	return priv.BaseEnvironment:GetGlobal(name)
+end
+
+function PublicMethods:RemoveGlobal(name: string): ()
+	local priv = Private[self]
+	priv.BaseEnvironment:RemoveGlobal(name)
+end
+
+function PublicMethods:GetGlobals(): { [string]: any }
+	local priv = Private[self]
+	return priv.BaseEnvironment:GetAllGlobals()
+end
+
+function PublicMethods:MergeEnv(tbl: { [string]: any }): ()
+	local priv = Private[self]
+	for k, v in pairs(tbl) do
+		priv.BaseEnvironment:SetGlobal(k, sanitizeGlobalValue(priv, k, v))
+	end
+end
+
+function PublicMethods:SetReadonlyGlobals(state: boolean): ()
+	local priv = Private[self]
+	priv.BaseEnvironment:SetReadonly(state)
+	priv._readonlyGlobals = state
+end
+
+function PublicMethods:GetEnv(): { [string]: any }
+	local priv = Private[self]
+	return priv.BaseEnvironment.subenv
+end
+
+function PublicMethods:IsolateEnv(): ()
+	local priv = Private[self]
+	priv.BaseEnvironment:Isolate()
+end
+
+-- Filter mode
+function PublicMethods:SetMode(mode: Types.FilterMode): ()
+	local priv = Private[self]
+	priv._filterMode = mode
+end
+
+function PublicMethods:GetMode(): Types.FilterMode
+	local priv = Private[self]
+	return priv._filterMode
+end
+
+-- Blacklist / Whitelist
+function PublicMethods:Blacklist(value: any): ()
+	local priv = Private[self]
+	value = _realOf(priv._poisonMap, value)
+	if PRIMITIVE_IDS[type(value)] then
+		error("LewaBox: Cannot blacklist primitive value types", 2)
+	end
+	priv._blacklist[value] = true
+end
+
+function PublicMethods:Whitelist(value: any): ()
+	local priv = Private[self]
+	value = _realOf(priv._poisonMap, value)
+	priv._blacklist[value] = false
+end
+
+function PublicMethods:Except(value: any): ()
+	local priv = Private[self]
+	value = _realOf(priv._poisonMap, value)
+	if PRIMITIVE_IDS[type(value)] then
+		error("LewaBox: Cannot except primitive value types", 2)
+	end
+	priv._blacklist[value] = BLACKLIST_EXCEPTION :: any
+end
+
+function PublicMethods:Unblacklist(value: any): ()
+	local priv = Private[self]
+	value = _realOf(priv._poisonMap, value)
+	priv._blacklist[value] = nil
+end
+
+PublicMethods.Unwhitelist = PublicMethods.Unblacklist
+
+function PublicMethods:BlacklistType(typeName: string): ()
+	assert(type(typeName) == "string", "LewaBox: BlacklistType expects a string")
+	local priv = Private[self]
+	priv._blacklist[typeName] = true
+end
+
+function PublicMethods:BlacklistPrimitive(primitive: string): ()
+	assert(type(primitive) == "string", "LewaBox: BlacklistPrimitive expects a string")
+	local id = PRIMITIVE_IDS[primitive]
+	assert(id, "LewaBox: Unknown primitive type: " .. primitive)
+	local priv = Private[self]
+	priv._blacklist[id] = true
+end
+
+function PublicMethods:BlacklistClassName(className: string): ()
+	assert(type(className) == "string", "LewaBox: BlacklistClassName expects a string")
+	local priv = Private[self]
+	priv._classBlacklist[className] = true
+end
+
+function PublicMethods:BlacklistClass(className: string): ()
+	assert(type(className) == "string", "LewaBox: BlacklistClass expects a string")
+	local priv = Private[self]
+	priv._classTypeBlacklist[className] = true
+end
+
+function PublicMethods:BlacklistTree(root: Instance): ()
+	assert(typeof(root) == "Instance", "LewaBox: BlacklistTree expects an Instance")
+	local priv = Private[self]
+	priv._rootBlacklist[root] = true
+end
+
+function PublicMethods:BlacklistGlobal(name: string): ()
+	assert(type(name) == "string", "LewaBox: BlacklistGlobal expects a string")
+	local priv = Private[self]
+	priv._globalBlacklist[name] = true
+end
+
+function PublicMethods:AllowGlobal(name: string): ()
+	assert(type(name) == "string", "LewaBox: AllowGlobal expects a string")
+	local priv = Private[self]
+	priv._globalBlacklist[name] = nil
+end
+
+function PublicMethods:ExceptClassName(className: string): ()
+	local priv = Private[self]
+	priv._classBlacklist[className] = BLACKLIST_EXCEPTION :: any
+end
+
+function PublicMethods:ExceptClass(className: string): ()
+	local priv = Private[self]
+	priv._classTypeBlacklist[className] = BLACKLIST_EXCEPTION :: any
+end
+
+function PublicMethods:ExceptTree(root: Instance): ()
+	local priv = Private[self]
+	priv._rootBlacklist[root] = BLACKLIST_EXCEPTION :: any
+end
+
+function PublicMethods:UnblacklistClassName(className: string): ()
+	local priv = Private[self]
+	priv._classBlacklist[className] = nil
+end
+
+function PublicMethods:UnblacklistClass(className: string): ()
+	local priv = Private[self]
+	priv._classTypeBlacklist[className] = nil
+end
+
+function PublicMethods:UnblacklistTree(root: Instance): ()
+	local priv = Private[self]
+	priv._rootBlacklist[root] = nil
+end
+
+function PublicMethods:UnblacklistPrimitive(primitive: string): ()
+	local id = PRIMITIVE_IDS[primitive]
+	if id then
+		local priv = Private[self]
+		priv._blacklist[id] = nil
+	end
+end
+
+function PublicMethods:SnapshotFilter(): Types.FilterSnapshot
+	local priv = Private[self]
+	local function copyMap(m: { [any]: any }): { [any]: any }
+		local c: { [any]: any } = {}
+		for k, v in pairs(m) do c[k] = v end
+		return c
+	end
+	return _freeze({
+		blacklist          = copyMap(priv._blacklist),
+		classBlacklist     = copyMap(priv._classBlacklist),
+		classTypeBlacklist = copyMap(priv._classTypeBlacklist),
+		rootBlacklist      = copyMap(priv._rootBlacklist),
+		mode               = priv._filterMode,
+	}) :: Types.FilterSnapshot
+end
+
+function PublicMethods:RestoreFilter(snapshot: Types.FilterSnapshot): ()
+	local priv = Private[self]
+
+	_clear(priv._blacklist)
+	_clear(priv._classBlacklist)
+	_clear(priv._classTypeBlacklist)
+	_clear(priv._rootBlacklist)
+
+	for k, v in pairs(snapshot.blacklist) do
+		priv._blacklist[k] = v
+	end
+	for k, v in pairs(snapshot.classBlacklist) do
+		priv._classBlacklist[k] = v
+	end
+	for k, v in pairs(snapshot.classTypeBlacklist) do
+		priv._classTypeBlacklist[k] = v
+	end
+	for k, v in pairs(snapshot.rootBlacklist) do
+		priv._rootBlacklist[k] = v
+	end
+	priv._filterMode = snapshot.mode
+end
+
+-- InBlacklist
+function PublicMethods:InBlacklist(value: any, errLevel: number?, restrictLevel: number?): boolean
+	local priv = Private[self]
+
+	if errLevel and errLevel > 0 then errLevel += 1 end
+	if restrictLevel and restrictLevel > 0 then restrictLevel += 1 end
+
+	local real       = priv._poisonMap.Real[value] or value
+	local blacklist  = priv._blacklist
+	local isWhitelist = priv._filterMode == FilterModeEnum.Whitelist
+
+	if restrictLevel then
+		local entry = priv._restrictedValues[real]
+		if entry then
+			if entry.Terminate then
+				self:Terminate(entry.Message or true)
+			end
+			error(entry.Message or "Access restricted", restrictLevel)
+		end
+	end
+
+	local primitive = type(real)
+	local primId    = PRIMITIVE_IDS[primitive]
+
+	if primId then
+		local bl = blacklist[primId]
+		if bl == nil then
+			bl = blacklist[primitive]
+		end
+		if isWhitelist then
+			if bl == false then return false end
+			if bl == BLACKLIST_EXCEPTION then return false end
+			if errLevel then error("Attempt to access non-whitelisted primitive", errLevel) end
+			return true
+		else
+			if not bl or bl == BLACKLIST_EXCEPTION then return false end
+			if errLevel then error("Attempt to access blacklisted primitive", errLevel) end
+			return true
+		end
+	end
+
+	local function checkEntry(entry: any): boolean?
+		if entry == nil then return nil end
+		if entry == BLACKLIST_EXCEPTION then return false end
+		if isWhitelist then
+			if entry == false then return false end
+			if errLevel then error("Attempt to access non-whitelisted value", errLevel) end
+			return true
+		else
+			if entry == true then
+				if errLevel then error("Attempt to access blacklisted value", errLevel) end
+				return true
+			end
+		end
+		return nil
+	end
+
+	-- Value-level
+	do
+		local entry = blacklist[real]
+		if entry == nil then
+			entry = blacklist[value]
+		end
+		local r = checkEntry(entry)
+		if r ~= nil then return r end
+	end
+
+	-- typeof-level
+	local typeName = typeof(real)
+	do
+		local r = checkEntry(blacklist[typeName])
+		if r ~= nil then return r end
+	end
+
+	-- Instance-specific
+	if typeName == "Instance" then
+		local inst = real :: Instance
+
+		do
+			local r = checkEntry(priv._classBlacklist[inst.ClassName])
+			if r ~= nil then return r end
+		end
+
+		for className, isBlacklisted in pairs(priv._classTypeBlacklist) do
+			if inst:IsA(className) then
+				local r = checkEntry(isBlacklisted)
+				if r ~= nil then return r end
+			end
+		end
+
+		for rootInst, isBlacklisted in pairs(priv._rootBlacklist) do
+			if inst == rootInst or inst:IsDescendantOf(rootInst) then
+				local r = checkEntry(isBlacklisted)
+				if r ~= nil then return r end
+			end
+		end
+	end
+
+	if isWhitelist then
+		if errLevel then error("Attempt to access non-whitelisted value", errLevel) end
+		return true
+	end
+
+	return false
+end
+
+-- FilterValue
+function PublicMethods:FilterValue(value: any, errLevel: number?, restrictLevel: number?): any
+	if errLevel and errLevel > 0 then errLevel += 1 end
+	if restrictLevel and restrictLevel > 0 then restrictLevel += 1 end
+
+	local priv = Private[self]
+
+	if not self:InBlacklist(value, errLevel, restrictLevel) then
+		local redir = self:GetRedirected(value)
+		if redir then
+			local cb = redir.Callback
+			if cb then
+				if cb ~= value then
+					if redir.SafeMode then
+						local exported = self:Export(self:Poison(cb))
+						return self:Poison(exported(value))
+					end
+					return self:Poison(cb(self, value))
+				end
+				return cb
+			end
+			return redir.Value
+		end
+		return value
+	end
+	return nil
+end
+
+-- Restrictions
+function PublicMethods:Restrict(value: any, errMsg: string?, terminate: boolean?): ()
+	local priv = Private[self]
+	local prim = type(value)
+	if PRIMITIVE_IDS[prim] then return end
+	local real = _realOf(priv._poisonMap, value)
+	priv._restrictedValues[real] = {
+		Message   = errMsg,
+		Terminate = terminate,
+	}
+end
+
+function PublicMethods:RestrictTree(object: any, errMsg: string?, terminate: boolean?): ()
+	local priv = Private[self]
+	local queue = { object }
+	local visited: { [any]: boolean } = setmetatable({}, WEAK_KEYS :: any)
+	while queue[1] do
+		local val = table.remove(queue, 1) :: any
+		if not visited[val] then
+			visited[val] = true
+			self:Restrict(val, errMsg, terminate)
+			if type(val) == "table" then
+				for _, child in pairs(val) do
+					table.insert(queue, child)
+				end
+			end
+		end
+	end
+end
+
+function PublicMethods:RestrictReturn(value: any): ()
+	local priv = Private[self]
+	local real = _realOf(priv._poisonMap, value)
+	priv._restrictedReturns[real] = true
+end
+
+function PublicMethods:RestrictPattern(pattern: string?, errMsg: string?): ()
+	local priv = Private[self]
+	if pattern == nil then
+		_clear(priv._restrictedPatterns)
+		return
+	end
+	priv._restrictedPatterns[pattern] = errMsg or 'LewaBox: restricted pattern matched'
+end
+
+function PublicMethods:SetMemoryLimit(bytes: number?): ()
+	local priv = Private[self]
+	priv._memoryLimitBytes = bytes
+	priv._memoryBaseline = if type(bytes) == 'number' then gcinfo() * 1024 else nil
+	priv._memoryCheckCounter = 0
+end
+
+function PublicMethods:SetInstructionLimit(count: number?): ()
+	local priv = Private[self]
+	priv._instructionLimit = count
+end
+
+-- Redirections
+function PublicMethods:Redirect(valueA: any, valueB: any): ()
+	local priv = Private[self]
+	local real = _realOf(priv._poisonMap, valueA)
+	priv._redirections[real] = { Value = valueB }
+	if priv._installingDefaults then
+		priv._defaultRedirectionKeys[real] = true
+	end
+end
+
+function PublicMethods:RedirectHandle(valueA: any, callback: (sandbox: Sandbox, value: any) -> any): ()
+	local priv = Private[self]
+	local real = _realOf(priv._poisonMap, valueA)
+	priv._redirections[real] = { Callback = callback }
+end
+
+function PublicMethods:RemoveRedirect(valueA: any): ()
+	local priv = Private[self]
+	local real = _realOf(priv._poisonMap, valueA)
+	priv._redirections[real] = nil
+	priv._redirections[valueA] = nil
+end
+
+function PublicMethods:GetRedirected(value: any): Types.RedirectionEntry?
+	local priv = Private[self]
+	local real = priv._poisonMap.Real[value]
+	return priv._redirections[value] or (real and priv._redirections[real]) or nil
+end
+
+function PublicMethods:__redirectScript(newScript: Instance): ()
+	self:Redirect(script, newScript)
+end
+
+function PublicMethods:SetScript(newScript: Instance?): ()
+	local priv = Private[self]
+
+	if priv._emulationEvents then
+		for _, conn in ipairs(priv._emulationEvents) do
+			conn:Disconnect()
+		end
+		priv._emulationEvents = nil
+	end
+
+	priv._emulatedScript = newScript
+	if newScript then
+		self:__redirectScript(newScript)
+
+		if newScript:IsA("BaseScript") then
+			local baseScript = newScript :: BaseScript
+			local wasDisabled = baseScript.Disabled
+
+			if wasDisabled and not self.Terminated then
+				self:Terminate("Script was disabled")
+			end
+
+			priv._emulationEvents = {
+				baseScript:GetPropertyChangedSignal("Disabled"):Connect(function()
+					local disabled = baseScript.Disabled
+					if disabled ~= wasDisabled then
+						if disabled then
+							self:Terminate("Script was disabled")
+						else
+							self:Unterminate()
+						end
+					end
+					wasDisabled = disabled
+				end)
+			}
+		end
+	end
+end
+
+-- RedirectorDefaults
+function PublicMethods:RedirectorDefaults(): ()
+	local priv = Private[self]
+	if priv._defaultsRedirected then return end
+	priv._installingDefaults = true
+
+	local iwait = self:Import(function(waitTime: number?): number
+		local thread = coroutine.running()
+		delay(waitTime or 0, function(elapsed: number)
+			if not self.Terminated then
+				coroutine.resume(thread, elapsed)
+			end
+		end)
+		return coroutine.yield()
+	end)
+
+	local idelay = self:Import(function(waitTime: number, callback: (...any) -> ...any): ()
+		delay(waitTime, function(...: any)
+			if not self.Terminated then
+				callback(...)
+			end
+		end)
+	end)
+
+	local iresume = self:Import(function(...: any): (boolean, ...any)
+		if not self.Terminated then
+			return coroutine.resume(...)
+		end
+		return false, "Sandbox terminated"
+	end)
+
+	self:Redirect(coroutine.resume, iresume)
+	self:Redirect(delay, idelay)
+	self:Redirect(wait, iwait)
+	self:Redirect(ipairs, self:Import(ipairs))
+	self:Redirect(pairs, self:Import(pairs))
+	self:Redirect(type, self:Import(type))
+	self:Redirect(typeof, self:Import(typeof))
+
+	local requireMode = priv._requireMode
+	local modules     = priv._modules
+	local itype       = self:Import(type)
+
+	local irequire = self:Import(function(target: any): any
+		local mode = priv._requireMode
+
+		if mode == RequireModeEnum.Disable then
+			error("require is disabled in this sandbox", 2)
+		end
+
+		if modules[target] then
+			return self:Import(modules[target])
+		end
+
+		if mode == RequireModeEnum.Roblox then
+			if itype(target) == "number" then
+				if not priv._assetRequires then
+					error("Attempted to require an asset ID but asset requires are disabled", 2)
+				end
+			end
+			local ok, result = pcall(require, target)
+			if not ok then error(result, 2) end
+			return result
+		elseif mode == RequireModeEnum.Vanilla then
+			if itype(target) ~= "string" then
+				error(string.format(
+					"bad argument #1 to 'require' (string expected, got %s)",
+					itype(target)
+					), 2)
+			end
+			error(string.format(
+				"module '%s' not found:\n\tno file '.\\%s.lua'",
+				tostring(target), tostring(target)
+				), 2)
+		elseif mode == RequireModeEnum.Custom then
+			local hook = priv._requireHook
+			if hook then
+				local ok2, res = pcall(hook, target)
+				if not ok2 then error(res, 2) end
+				return res
+			end
+		end
+
+		return nil
+	end)
+
+	self:Redirect(require, irequire)
+	self:Redirect(priv.BaseEnvironment.subenv, priv.BaseEnvironment.env)
+	
+	-- Instance creation tracking
+	if priv._trackInstances then
+		local realInstanceNew = Instance.new
+		local realInstanceFromExisting = Instance.fromExisting
+
+		local iInstanceNew = self:Import(function(className: string, parent: Instance?): Instance
+			local inst = realInstanceNew(className, parent)
+			priv._createdInstances[inst] = true
+			return inst
+		end)
+
+		local iInstanceFromExisting = self:Import(function(original: Instance, parent: Instance?): Instance
+			local realOriginal = priv._poisonMap.Real[original] or original
+			local realParent = parent and (priv._poisonMap.Real[parent] or parent) or nil
+			local inst = realInstanceFromExisting(realOriginal, realParent)
+			priv._createdInstances[inst] = true
+			return inst
+		end)
+
+		-- Also intercept :Clone() at the method level via __index hook on all instances
+		-- by wrapping the returned Clone function when accessed
+		local originalCloneTracker = function(inst: Instance): Instance
+			local clone = inst:Clone()
+			if clone then
+				priv._createdInstances[clone] = true
+			end
+			return clone
+		end
+
+		self:Redirect(Instance.new, iInstanceNew)
+		self:Redirect(Instance.fromExisting, iInstanceFromExisting)
+		self:Redirect(Instance.new, iInstanceNew) -- ensure both paths covered
+
+		-- Store the clone tracker so __index can use it
+		priv._cloneTracker = originalCloneTracker
+	end
+
+	priv._defaultsRedirected = true
+	priv._installingDefaults = false
+end
+
+-- Modules / Require
+function PublicMethods:SetRequireMode(mode: Types.RequireMode): ()
+	local priv = Private[self]
+	priv._requireMode = mode
+end
+
+function PublicMethods:GetRequireMode(): Types.RequireMode
+	local priv = Private[self]
+	return priv._requireMode
+end
+
+function PublicMethods:SetRequireHook(fn: Types.RequireHook): ()
+	local priv = Private[self]
+	priv._requireHook = fn
+	priv._requireMode = RequireModeEnum.Custom
+end
+
+function PublicMethods:AddModule(key: any, value: any): ()
+	local priv = Private[self]
+	priv._modules[key] = self:Import(value)
+end
+
+function PublicMethods:RemoveModule(key: any): ()
+	local priv = Private[self]
+	priv._modules[key] = nil
+end
+
+function PublicMethods:GetModule(key: any): any
+	local priv = Private[self]
+	return priv._modules[key]
+end
+
+function PublicMethods:ListModules(): { any }
+	local priv = Private[self]
+	local keys: { any } = {}
+	for k in pairs(priv._modules) do
+		_insert(keys, k)
+	end
+	return keys
+end
+
+function PublicMethods:AllowAssetRequires(): ()
+	local priv = Private[self]
+	priv._assetRequires = true
+end
+
+function PublicMethods:RestrictAssetRequires(): ()
+	local priv = Private[self]
+	priv._assetRequires = false
+end
+
+-- Restrict-match
+function PublicMethods:AddRestrictMatch(entry: Types.RestrictMatchEntry): ()
+	local priv = Private[self]
+	_insert(priv._restrictMatch, entry)
+end
+
+function PublicMethods:RemoveRestrictMatch(pattern: string): ()
+	local priv = Private[self]
+	local list = priv._restrictMatch :: { Types.RestrictMatchEntry }
+	for i, entry in ipairs(list) do
+		if entry.k == pattern then
+			_remove(list, i)
+			return
+		end
+	end
+end
+
+function PublicMethods:ClearRestrictMatch(): ()
+	local priv = Private[self]
+	_clear(priv._restrictMatch)
+end
+
+--function PublicMethods:Poison(value: any, errLevel: number?, restrictLevel: number?): any
+--	local priv = Private[self]
+--	local poisonMap = priv._poisonMap
+--	local poisoned  = poisonMap.Poisoned
+
+--	value = self:FilterValue(value, errLevel, restrictLevel)
+--	if value == nil then return nil end
+
+--	local existing = poisoned[value]
+--	if existing then
+--		return self:FilterValue(existing, errLevel, restrictLevel)
+--	end
+
+--	local tracked  = priv._tracked
+--	local typeName = typeof(value)
+--	local primType = type(value)
+
+--	local byTypeOf   = tracked.ByTypeOf :: { [string]: { any } }
+--	local byPrimitive = tracked.ByPrimitive :: { [string]: { any } }
+
+--	local typeList  = byTypeOf[typeName]
+--	if not typeList then
+--		typeList = {}
+--		byTypeOf[typeName] = typeList
+--	end
+--	_insert(typeList, value)
+
+--	local primList  = byPrimitive[primType]
+--	if not primList then
+--		primList = {}
+--		byPrimitive[primType] = primList
+--	end
+--	_insert(primList, value)
+
+--	-- Instance tracking: creation - get the REAL instance
+--	if priv._trackInstances and typeName == "Instance" then
+--		local realInstanceForTracking = poisonMap.Real[value] or value
+--		priv._createdInstances[realInstanceForTracking] = true
+--	end
+
+--	-- Connection tracking: if it's a RBXScriptConnection
+--	if priv._trackConnections and typeName == "RBXScriptConnection" then
+--		priv._trackedConnections[value] = true
+--	end
+
+--	-- Profiling: call count
+--	if primType == "function" and priv._profilingEnabled then
+--		priv._callCount += 1
+--	end
+
+--	local real     = poisonMap.Real
+--	local poisonMT = priv._poisonMetatable
+
+--	if primType == "table" then
+--		local proxy: { [any]: any } = {}
+--		real[value] = value
+--		real[proxy] = value
+--		poisoned[value] = proxy
+--		poisoned[proxy] = proxy
+--		Reflector.registerProxy(proxy)
+--		local mt = Reflector.from(value, poisonMT, self)
+--		return self:FilterValue(setmetatable(proxy, mt), errLevel, restrictLevel)
+
+--	elseif primType == "userdata" then
+--		local proxy = newproxy(true)
+--		real[value] = value
+--		real[proxy] = value
+--		poisoned[value] = proxy
+--		poisoned[proxy] = proxy
+--		Reflector.registerProxy(proxy)
+--		local mt      = Reflector.from(value, poisonMT, self :: any)
+--		local proxyMT = getmetatable(proxy) :: { [string]: any }
+--		for k, v in pairs(mt) do
+--			proxyMT[k] = v
+--		end
+--		return self:FilterValue(proxy, errLevel, restrictLevel)
+
+--	elseif primType == "function" then
+--		local proxy = function(...: any): ...any
+--			self:CheckTermination()
+
+--			if priv._instructionLimit then
+--				priv._callCount += 1
+--				if priv._callCount > priv._instructionLimit then
+--					self:Terminate("Instruction limit exceeded")
+--				end
+--			end
+
+--			local args = _pack(...)
+--			local resultValues = _pack(value(_unpack(args, 1, args.n)))
+--			local resultLen = resultValues.n
+--			self:CheckTermination()
+
+--			priv._activity:Track("Call", value, args, resultValues)
+
+--			for i = 1, resultLen do
+--				local r = resultValues[i]
+--				if r ~= nil then
+--					local realR = real[r] or r
+--					if priv._restrictedReturns[realR] then
+--						resultValues[i] = nil
+--						continue
+--					end
+--					if type(r) == "string" then
+--						for pat, msg in pairs(priv._restrictedPatterns) do
+--							if string.find(r, pat) then
+--								error(msg, 2)
+--							end
+--						end
+--					end
+--					resultValues[i] = self:Poison(r)
+--				end
+--			end
+
+--			self:CheckTermination()
+--			return _unpack(resultValues, 1, resultLen)
+--		end
+
+--		real[value] = value
+--		real[proxy] = value
+--		poisoned[value] = proxy
+--		poisoned[proxy] = proxy
+--		Reflector.registerProxy(proxy)
+--		return self:FilterValue(proxy, errLevel, restrictLevel)
+--	end
+
+--	return value
+--end
+
+function PublicMethods:Poison(value: any, errLevel: number?, restrictLevel: number?): any
+	local priv = Private[self]
+	local poisonMap = priv._poisonMap
+	local poisoned  = poisonMap.Poisoned
+
+	value = self:FilterValue(value, errLevel, restrictLevel)
+	if value == nil then return nil end
+
+	local existing = poisoned[value]
+	if existing then
+		return self:FilterValue(existing, errLevel, restrictLevel)
+	end
+
+	local tracked  = priv._tracked
+	local typeName = typeof(value)
+	local primType = type(value)
+
+	local byTypeOf   = tracked.ByTypeOf :: { [string]: { any } }
+	local byPrimitive = tracked.ByPrimitive :: { [string]: { any } }
+
+	local typeList  = byTypeOf[typeName] --THATS HERE
+	if not typeList then
+		typeList = {}
+		byTypeOf[typeName] = typeList
+	end
+	_insert(typeList, value)
+
+	local primList  = byPrimitive[primType]
+	if not primList then
+		primList = {}
+		byPrimitive[primType] = primList
+	end
+	_insert(primList, value)
+
+	-- Instance tracking: creation - get the REAL instance
+	if priv._trackInstances and typeName == "Instance" then
+		local realInstanceForTracking = poisonMap.Real[value] or value
+		priv._accessedInstances[realInstanceForTracking] = true
+	end
+
+	-- Connection tracking: if it's a RBXScriptConnection
+	if priv._trackConnections and typeName == "RBXScriptConnection" then
+		priv._trackedConnections[value] = true
+	end
+
+	-- Profiling: call count
+	if primType == "function" and priv._profilingEnabled then
+		priv._callCount += 1
+	end
+
+	local real     = poisonMap.Real
+	local poisonMT = priv._poisonMetatable
+
+	if primType == "table" then
+		local proxy: { [any]: any } = {}
+		real[value] = value
+		real[proxy] = value
+		poisoned[value] = proxy
+		poisoned[proxy] = proxy
+		Reflector.registerProxy(proxy)
+		local mt = Reflector.from(value, poisonMT, self)
+		return self:FilterValue(setmetatable(proxy, mt), errLevel, restrictLevel)
+
+	elseif primType == "userdata" then
+		local proxy = newproxy(true)
+		real[value] = value
+		real[proxy] = value
+		poisoned[value] = proxy
+		poisoned[proxy] = proxy
+		Reflector.registerProxy(proxy)
+		local mt      = Reflector.from(value, poisonMT, self :: any)
+		local proxyMT = getmetatable(proxy) :: { [string]: any }
+		for k, v in pairs(mt) do
+			proxyMT[k] = v
+		end
+		return self:FilterValue(proxy, errLevel, restrictLevel)
+
+	elseif primType == "function" then
+		local proxy = function(...: any): ...any
+			self:CheckTermination()
+
+			limitTick(self, priv)
+
+			local args = _pack(...)
+			if value ~= tostring then
+			for i = 1, args.n do
+				local arg = args[i]
+				if arg ~= nil then
+					local r = real[arg]
+					if r ~= nil then
+						args[i] = r
+					end
+				end
+			end
+			end
+
+			local resultValues = _pack(value(_unpack(args, 1, args.n)))
+			local resultLen = resultValues.n
+			self:CheckTermination()
+
+			if priv._activityEnabled then priv._activity:Track('Call', value, args, resultValues) end
+
+			for i = 1, resultLen do
+				local r = resultValues[i]
+				if r ~= nil then
+					local realR = real[r] or r
+					if priv._restrictedReturns[realR] then
+						resultValues[i] = nil
+						continue
+					end
+					if type(r) == "string" then
+						for pat, msg in pairs(priv._restrictedPatterns) do
+							if string.find(r, pat) then
+								error(msg, 2)
+							end
+						end
+					end
+					if priv._trackInstances and typeof(r) == "Instance" then
+						local fnName = debug.info(value, "n")
+						if fnName == "Clone" then
+							priv._createdInstances[r] = true
+						end
+					end
+					resultValues[i] = self:Poison(r)
+				end
+			end
+
+			self:CheckTermination()
+			return _unpack(resultValues, 1, resultLen)
+		end
+
+		-- THESE LINES WERE MISSING:
+		real[value] = value
+		real[proxy] = value
+		poisoned[value] = proxy
+		poisoned[proxy] = proxy
+		Reflector.registerProxy(proxy)
+		return self:FilterValue(proxy, errLevel, restrictLevel)
+	end
+
+	return value
+end
+
+-- Import
+function PublicMethods:Import(object: any): any
+	local priv = Private[self]
+	local poisonMap = priv._poisonMap
+	local real_map  = poisonMap.Real
+	local imported  = priv._imported
+
+	local realObj = real_map[object]
+	if realObj ~= nil then object = realObj end
+
+	local cached = imported[object]
+	if cached == DO_NOT_IMPORT_OR_EXPORT then return object end
+	if cached then return self:Poison(cached) end
+
+	local primType = type(object)
+
+	if primType == "function" then
+		local fenv = getfenv(object)
+		if fenv == priv.BaseEnvironment.env then
+			imported[object] = object
+			return object
+		end
+
+		local importFn: (...any) -> ...any
+		importFn = function(...: any): ...any
+			self:CheckTermination()
+
+			local args = _pack(...)
+			for i = 1, args.n do
+				local arg = args[i]
+				if arg ~= nil then
+					local r = real_map[arg]
+					if r ~= nil then
+						args[i] = self:Export(r) or r
+					end
+				end
+			end
+
+			local results = _pack(object(_unpack(args, 1, args.n)))
+
+			for i = 1, results.n do
+				local res = results[i]
+				if res ~= nil then
+					results[i] = self:Poison(self:Import(res) or res)
+				end
+			end
+
+			return _unpack(results, 1, results.n)
+		end
+
+		local poisoned = self:Poison(priv.BaseEnvironment:Apply(importFn))
+
+		real_map[importFn] = realObj ~= nil and realObj or object
+		if poisoned then
+			real_map[poisoned] = real_map[importFn]
+			imported[importFn]  = importFn
+			imported[object]    = importFn
+			imported[real_map[importFn]] = importFn
+			imported[poisoned]  = importFn
+		end
+
+		return poisoned
+
+	elseif primType == "table" or primType == "userdata" then
+		local poisoned = self:Poison(object)
+		local realRef  = realObj ~= nil and realObj or object
+
+		real_map[object]  = realRef
+		if poisoned then
+			real_map[poisoned]  = realRef
+			imported[object]    = object
+			imported[realRef]   = object
+			imported[poisoned]  = object
+		end
+
+		return poisoned
+	end
+
+	return object
+end
+
+-- Export
+function PublicMethods:Export(object: any): any
+	local priv = Private[self]
+	local poisonMap = priv._poisonMap
+	local real_map  = poisonMap.Real
+	local exported  = priv._exported
+
+	local realObj = real_map[object]
+	if realObj ~= nil then object = realObj end
+
+	local cached = exported[object]
+	if cached == DO_NOT_IMPORT_OR_EXPORT then return object end
+	if cached then return cached end
+
+	local primType = type(object)
+
+	if primType == "function" then
+		local fenv = getfenv(object)
+		if fenv == priv.BaseEnvironment.env then
+			exported[object] = object
+			return object
+		end
+
+		local exportFn: (...any) -> ...any
+		exportFn = function(...: any): ...any
+			self:CheckTermination()
+
+			local args = _pack(...)
+			for i = 1, args.n do
+				local arg = args[i]
+				if arg ~= nil then
+					args[i] = self:Poison(self:Import(arg) or arg)
+				end
+			end
+
+			local results = _pack(object(_unpack(args, 1, args.n)))
+
+			for i = 1, results.n do
+				local res = results[i]
+				if res ~= nil then
+					local r = real_map[res]
+					if r ~= nil then
+						results[i] = self:Export(r) or r
+					end
+				end
+			end
+
+			return _unpack(results, 1, results.n)
+		end
+
+		priv.BaseEnvironment:Apply(exportFn)
+		exported[object] = exportFn
+
+		return exportFn
+	end
+
+	return nil
+end
+
+function PublicMethods:GetRealOf(value: any): any
+	local priv = Private[self]
+	return priv._poisonMap.Real[value]
+end
+
+-- Lifecycle
+function PublicMethods:Terminate(reason: (string | boolean)?): ()
+	local priv = Private[self]
+	if self.Terminated then return end
+
+	self.Terminated   = reason or true
+	self.IsTerminated = true
+
+	local emScript = priv._emulatedScript
+	if emScript and emScript:IsA("BaseScript") then
+		(emScript :: BaseScript).Disabled = true
+	end
+
+	local runner     = priv._runner
+	local scriptObj  = runner.ScriptObject
+	if scriptObj:IsA("BaseScript") then
+		(scriptObj :: BaseScript).Disabled = true
+	end
+
+	local tracked     = priv._tracked
+	local byTypeOf    = tracked.ByTypeOf :: { [string]: { any } }
+	local byPrimitive = tracked.ByPrimitive :: { [string]: { any } }
+
+	local connections = byTypeOf["RBXScriptConnection"] :: { RBXScriptConnection }?
+	if connections then
+		for i, conn in ipairs(connections) do
+			pcall(function() conn:Disconnect() end)
+			connections[i] = nil :: any
+		end
+	end
+
+	local threads = byPrimitive["thread"] :: { thread }?
+	if threads then
+		for _, thread in ipairs(threads) do
+			local status = coroutine.status(thread)
+			if status == "suspended" then
+				pcall(coroutine.close, thread)
+			elseif status == "running" then
+				task.defer(coroutine.close, thread)
+			end
+		end
+	end
+
+	if priv._trackInstances then
+		self:CleanupInstances()
+	end
+	if priv._trackConnections then
+		self:CleanupConnections()
+	end
+
+	self.OnTerminate:Fire(reason or true)
+end
+
+function PublicMethods:Unterminate(): ()
+	local priv = Private[self]
+	self.Terminated   = false
+	self.IsTerminated = false
+
+	local emScript = priv._emulatedScript
+	if emScript and emScript:IsA("BaseScript") then
+		(emScript :: BaseScript).Disabled = false
+	end
+
+	local runner    = priv._runner
+	local scriptObj = runner.ScriptObject
+	if scriptObj:IsA("BaseScript") then
+		(scriptObj :: BaseScript).Disabled = false
+	end
+
+	self.OnUnterminate:Fire()
+end
+
+function PublicMethods:CheckTermination(): ()
+	local reason = self.Terminated
+	if not reason then return end
+
+	if reason == true then
+		local attempts = 0
+		while true do
+			local ok = pcall(coroutine.yield)
+			attempts += 1
+			if not ok or attempts >= 100 then
+				error("cannot resume dead coroutine", 0)
+			end
+		end
+	end
+
+	error(reason :: string, 0)
+end
+
+-- Profiling
+function PublicMethods:GetStats(): Types.SandboxStats
+	local priv = Private[self]
+	return _freeze({
+		Id              = priv._id,
+		Tag             = priv._tag,
+		IsTerminated    = self.IsTerminated,
+		IsProfiling     = priv._profilingEnabled,
+		CallCount       = priv._callCount,
+		ExecutionTime   = priv._executionTime,
+		ExecutionCount  = priv._executionCount,
+		ErrorCount      = priv._errorCount,
+		MemoryUsed      = gcinfo(),
+		ConnectionCount = #(priv._tracked.ByTypeOf["RBXScriptConnection"] or {}),
+		ModuleCount     = #self:ListModules(),
+		FilterMode      = priv._filterMode,
+		RequireMode     = priv._requireMode,
+		HasExecutor     = priv._executor ~= nil,
+		UptimeSeconds   = os.clock() - priv._startTime,
+	}) :: Types.SandboxStats
+end
+
+function PublicMethods:GetCallCount(): number
+	local priv = Private[self]
+	return priv._callCount
+end
+
+function PublicMethods:GetExecutionTime(): number
+	local priv = Private[self]
+	return priv._executionTime
+end
+
+function PublicMethods:ResetStats(): ()
+	local priv = Private[self]
+	priv._callCount     = 0
+	priv._executionTime = 0
+	priv._executionCount = 0
+	priv._errorCount    = 0
+end
+
+function PublicMethods:EnableProfiling(): ()
+	local priv = Private[self]
+	priv._profilingEnabled = true
+end
+
+function PublicMethods:DisableProfiling(): ()
+	local priv = Private[self]
+	priv._profilingEnabled = false
+end
+
+-- Activity
+function PublicMethods:EnableActivityTracking(): ()
+	local priv = Private[self]
+	priv._activityEnabled = true
+end
+
+function PublicMethods:DisableActivityTracking(): ()
+	local priv = Private[self]
+	priv._activityEnabled = false
+end
+
+function PublicMethods:ActivityEvent(eventType: string, ...: any): ()
+	local priv = Private[self]
+	if not rawget(priv, "_activityEnabled") then return end
+	priv._activity:Track(eventType, ...)
+end
+
+function PublicMethods:GenerateActivityReport(format: Types.ReportFormat): string | { Types.ActivityEntry }
+	local priv = Private[self]
+	return priv._activity:GenerateReport(format)
+end
+
+function PublicMethods:ResetActivity(): ()
+	local priv = Private[self]
+	priv._activity:Reset()
+end
+
+function PublicMethods:GetActivityHistory(): { Types.ActivityEntry }
+	local priv = Private[self]
+	return priv._activity:GetHistory()
+end
+
+-- Clone / Fork
+function PublicMethods:Clone(): Sandbox
+	local priv = Private[self]
+	local snap = self:SnapshotFilter()
+	local restrictMatchCopy: { Types.RestrictMatchEntry } = {}
+	for _, entry in ipairs(priv._restrictMatch) do
+		_insert(restrictMatchCopy, { k = entry.k, err = entry.err })
+	end
+	local newSB = Exposed.New({
+		globals        = self:GetGlobals(),
+		filterMode     = snap.mode,
+		requireMode    = priv._requireMode,
+		executor       = priv._executor,
+		restrictMatch  = restrictMatchCopy,
+		readonlyGlobals = priv._readonlyGlobals,
+		allowAssetRequires = priv._assetRequires,
+		profilingEnabled = priv._profilingEnabled,
+		timeoutSeconds = priv._timeoutSeconds,
+		timeoutMessage = priv._timeoutMessage,
+		trackInstances = priv._trackInstances,
+		trackConnections = priv._trackConnections,
+		tag            = priv._tag and (priv._tag .. '_clone') or nil,
+	})
+	newSB:RestoreFilter(snap)
+
+	local newPriv = Private[newSB]
+	if priv._requireHook then
+		newPriv._requireHook = priv._requireHook
+	end
+
+	for k, v in pairs(priv._modules) do
+		local realValue = priv._poisonMap.Real[v] or v
+		newSB:AddModule(k, realValue)
+	end
+
+	for k, v in pairs(priv._redirections) do
+		if not priv._defaultRedirectionKeys[k] then
+			newPriv._redirections[k] = v
+		end
+	end
+
+	for k, v in pairs(priv._restrictedPatterns) do
+		newPriv._restrictedPatterns[k] = v
+	end
+
+	for k, v in pairs(priv._restrictedValues) do
+		newPriv._restrictedValues[k] = v
+	end
+
+	for k, v in pairs(priv._restrictedReturns) do
+		newPriv._restrictedReturns[k] = v
+	end
+
+	for k, v in pairs(priv._metamethodHooks) do
+		local hooks = {}
+		for mm, hk in pairs(v) do hooks[mm] = hk end
+		newPriv._metamethodHooks[k] = hooks
+	end
+
+	for k, v in pairs(priv._datatypeHooks) do
+		local hooks = {}
+		for mm, hk in pairs(v) do hooks[mm] = hk end
+		newPriv._datatypeHooks[k] = hooks
+	end
+
+	return newSB
+end
+
+function PublicMethods:Fork(overrides: Types.SandboxOptions?): Sandbox
+	local clone = self:Clone()
+	local privClone = Private[clone]
+	if overrides then
+		if overrides.executor         then privClone._executor     = overrides.executor     end
+		if overrides.requireMode      then privClone._requireMode  = overrides.requireMode  end
+		if overrides.filterMode       then privClone._filterMode   = overrides.filterMode   end
+		if overrides.tag              then privClone._tag          = overrides.tag          end
+		if overrides.profilingEnabled then privClone._profilingEnabled = overrides.profilingEnabled end
+		if overrides.globals then
+			clone:MergeEnv(overrides.globals)
+		end
+		if overrides.restrictMatch then
+			for _, entry in ipairs(overrides.restrictMatch) do
+				clone:AddRestrictMatch(entry)
+			end
+		end
+	end
+	return clone
+end
+
+function PublicMethods:SetTimeout(seconds: number, message: string?): ()
+	assert(type(seconds) == "number" and seconds > 0,
+		"LewaBox: SetTimeout expects a positive number")
+	local priv = Private[self]
+	priv._timeoutSeconds = seconds
+	priv._timeoutMessage = message
+end
+
+function PublicMethods:ClearTimeout(): ()
+	local priv = Private[self]
+	priv._timeoutSeconds = nil
+	priv._timeoutMessage = nil
+end
+
+-- RestrictionDefaults
+function PublicMethods:RestrictionDefaults(): ()
+	local priv = Private[self]
+	if priv._defaultsRestricted then return end
+
+	local LewaBox = script.Parent
+	self:RestrictTree(LewaBox, nil, true)
+	self:Restrict(self, nil, true)
+
+	if priv._usingDefaultEnv then
+		for _, name in ipairs(DEFAULT_BLOCKED_GLOBALS :: { string }) do
+			priv._globalBlacklist[name] = true
+		end
+	end
+
+	priv._defaultsRestricted = true
+end
+
+-- ===================== NEW FEATURES =====================
+
+-- Instance Tracking
+local function installInstanceTracking(self: any, priv: any): ()
+	if priv._cloneTracker then return end
+	priv._cloneTracker = true
+	local realInstanceNew = Instance.new
+	local realInstanceFromExisting = Instance.fromExisting
+	local iInstanceNew = self:Import(function(className: string, parent: Instance?): Instance
+		local inst = realInstanceNew(className, parent)
+		priv._createdInstances[inst] = true
+		return inst
+	end)
+	local iInstanceFromExisting = self:Import(function(original: Instance, parent: Instance?): Instance
+		local realOriginal = priv._poisonMap.Real[original] or original
+		local realParent = parent and (priv._poisonMap.Real[parent] or parent) or nil
+		local inst = realInstanceFromExisting(realOriginal, realParent)
+		priv._createdInstances[inst] = true
+		return inst
+	end)
+	local originalCloneTracker = function(inst: Instance): Instance
+		local clone = inst:Clone()
+		if clone then
+			priv._createdInstances[clone] = true
+		end
+		return clone
+	end
+	self:Redirect(Instance.new, iInstanceNew)
+	self:Redirect(Instance.fromExisting, iInstanceFromExisting)
+	priv._cloneTracker = originalCloneTracker
+end
+
+function PublicMethods:TrackInstances(enable: boolean): ()
+	local priv = Private[self]
+	priv._trackInstances = enable
+	if enable and not priv._cloneTracker then
+		installInstanceTracking(self, priv)
+	end
+end
+
+
+function PublicMethods:IsTrackingInstances(): boolean
+	local priv = Private[self]
+	return priv._trackInstances
+end
+
+function PublicMethods:GetTrackedInstances(): { Instance }
+	local priv = Private[self]
+	local result: { Instance } = {}
+	for inst in pairs(priv._createdInstances) do
+		result[#result + 1] = inst
+	end
+	for inst in pairs(priv._accessedInstances) do
+		if not priv._createdInstances[inst] then
+			result[#result + 1] = inst
+		end
+	end
+	return result
+end
+
+function PublicMethods:GetCreatedInstances(): { Instance }
+	local priv = Private[self]
+	local result: { Instance } = {}
+	for inst in pairs(priv._createdInstances) do
+		result[#result + 1] = inst
+	end
+	return result
+end
+
+function PublicMethods:CleanupInstances(): ()
+	local priv = Private[self]
+	for inst in pairs(priv._createdInstances) do
+		pcall(function()
+			inst:Destroy()
+		end)
+	end
+	_clear(priv._createdInstances)
+	_clear(priv._accessedInstances)
+end
+
+-- Connection Tracking
+function PublicMethods:TrackConnections(enable: boolean): ()
+	local priv = Private[self]
+	priv._trackConnections = enable
+end
+
+function PublicMethods:IsTrackingConnections(): boolean
+	local priv = Private[self]
+	return priv._trackConnections
+end
+
+function PublicMethods:Serialize(): { [string]: any }
+	local priv = Private[self]
+
+	-- Globals: only include string-keyed, serializable values
+	local serializedGlobals: { [string]: any } = {}
+	for k, v in pairs(priv.BaseEnvironment:GetAllGlobals()) do
+		if type(k) == "string" then
+			local sv = serializableValue(v, 0, {})
+			if sv ~= nil then
+				serializedGlobals[k] = sv
+			end
+		end
+	end
+
+	-- Class blacklists (string→boolean/string, always serializable)
+	local classBlacklist: { [string]: any } = {}
+	for k, v in pairs(priv._classBlacklist) do
+		if v ~= BLACKLIST_EXCEPTION then
+			classBlacklist[k] = v
+		else
+			classBlacklist[k] = "__exception__"
+		end
+	end
+
+	local classTypeBlacklist: { [string]: any } = {}
+	for k, v in pairs(priv._classTypeBlacklist) do
+		classTypeBlacklist[k] = v ~= BLACKLIST_EXCEPTION and v or "__exception__"
+	end
+
+	-- RestrictMatch
+	local restrictMatch: { { k: string, err: string } } = {}
+	for _, entry in ipairs(priv._restrictMatch :: { Types.RestrictMatchEntry }) do
+		_insert(restrictMatch, { k = entry.k, err = entry.err })
+	end
+
+	-- RestrictedPatterns
+	local restrictedPatterns: { [string]: string } = {}
+	for pat, msg in pairs(priv._restrictedPatterns) do
+		restrictedPatterns[pat] = msg
+	end
+
+	-- Global and value/type blacklists
+	local globalBlacklist: { [string]: boolean } = {}
+	for k, v in pairs(priv._globalBlacklist) do
+		if v then globalBlacklist[k] = true end
+	end
+	local blacklist: { [any]: any } = {}
+	for k, v in pairs(priv._blacklist) do
+		if type(k) == "string" or type(k) == "number" then
+			if v == BLACKLIST_EXCEPTION then
+				blacklist[k] = "__exception__"
+			else
+				blacklist[k] = v
+			end
+		end
+	end
+
+	return {
+		version            = SERIALIZE_VERSION,
+		filterMode         = FILTER_MODE_TO_NAME[priv._filterMode] or 'Blacklist',
+		requireMode        = REQUIRE_MODE_TO_NAME[priv._requireMode] or 'Roblox',
+		readonlyGlobals    = priv._readonlyGlobals,
+		assetRequires      = priv._assetRequires,
+		tag                = priv._tag,
+		profilingEnabled   = priv._profilingEnabled,
+		trackInstances     = priv._trackInstances,
+		trackConnections   = priv._trackConnections,
+		timeoutSeconds     = priv._timeoutSeconds,
+		timeoutMessage     = priv._timeoutMessage,
+		instructionLimit   = priv._instructionLimit,
+		memoryLimitBytes   = priv._memoryLimitBytes,
+		globals            = serializedGlobals,
+		globalBlacklist    = globalBlacklist,
+		blacklist          = blacklist,
+		classBlacklist     = classBlacklist,
+		classTypeBlacklist = classTypeBlacklist,
+		restrictMatch      = restrictMatch,
+		restrictedPatterns = restrictedPatterns,
+	}
+end
+
+function PublicMethods:GetTrackedConnections(): { RBXScriptConnection }
+	local priv = Private[self]
+	local result: { RBXScriptConnection } = {}
+	for conn in pairs(priv._trackedConnections) do
+		result[#result + 1] = conn
+	end
+	return result
+end
+
+function PublicMethods:CleanupConnections(): ()
+	local priv = Private[self]
+	for conn in pairs(priv._trackedConnections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	_clear(priv._trackedConnections)
+end
+
+-- Metamethod Hooks (simplified: store only on real)
+function PublicMethods:HookMetamethod(instance: Instance, metamethod: string, hook: Types.MetamethodHook): ()
+	assert(typeof(instance) == "Instance", "LewaBox: HookMetamethod expects an Instance")
+	assert(type(metamethod) == "string", "LewaBox: HookMetamethod expects a string metamethod name")
+	assert(type(hook) == "function", "LewaBox: HookMetamethod expects a function hook")
+	local priv = Private[self]
+	local real = _realOf(priv._poisonMap, instance)
+
+	if not priv._metamethodHooks[real] then
+		priv._metamethodHooks[real] = {}
+	end
+	priv._metamethodHooks[real][metamethod] = hook
+end
+
+function PublicMethods:UnhookMetamethod(instance: Instance, metamethod: string): ()
+	assert(typeof(instance) == "Instance", "LewaBox: UnhookMetamethod expects an Instance")
+	assert(type(metamethod) == "string", "LewaBox: UnhookMetamethod expects a string metamethod name")
+	local priv = Private[self]
+	local real = _realOf(priv._poisonMap, instance)
+
+	if priv._metamethodHooks[real] then
+		priv._metamethodHooks[real][metamethod] = nil
+		if next(priv._metamethodHooks[real]) == nil then
+			priv._metamethodHooks[real] = nil
+		end
+	end
+end
+
+function PublicMethods:GetMetamethodHooks(instance: Instance): { [string]: Types.MetamethodHook }?
+	assert(typeof(instance) == "Instance", "LewaBox: GetMetamethodHooks expects an Instance")
+	local priv = Private[self]
+	local real = _realOf(priv._poisonMap, instance)
+	return priv._metamethodHooks[real]
+end
+
+function PublicMethods:ClearMetamethodHooks(instance: Instance?): ()
+	local priv = Private[self]
+	if instance then
+		assert(typeof(instance) == "Instance", "LewaBox: ClearMetamethodHooks expects an Instance or nil")
+		local real = _realOf(priv._poisonMap, instance)
+		priv._metamethodHooks[real] = nil
+	else
+		_clear(priv._metamethodHooks)
+	end
+end
+
+-- Datatype Metamethod Hooks (fires for any instance of a given ClassName or class type)
+function PublicMethods:HookMetamethodDataType(className: string, metamethod: string, hook: Types.MetamethodHook): ()
+	assert(type(className) == "string", "LewaBox: HookMetamethodDataType expects a string className")
+	assert(type(metamethod) == "string", "LewaBox: HookMetamethodDataType expects a string metamethod name")
+	assert(type(hook) == "function", "LewaBox: HookMetamethodDataType expects a function hook")
+	local priv = Private[self]
+
+	if not priv._datatypeHooks[className] then
+		priv._datatypeHooks[className] = {}
+	end
+	priv._datatypeHooks[className][metamethod] = hook
+end
+
+function PublicMethods:GetMetamethodDataTypeHooks(className: string): { [string]: Types.MetamethodHook }?
+	assert(type(className) == "string", "LewaBox: GetMetamethodDataTypeHooks expects a string className")
+	local priv = Private[self]
+	return priv._datatypeHooks[className]
+end
+
+function PublicMethods:UnhookMetamethodDataType(className: string, metamethod: string): ()
+	assert(type(className) == "string", "LewaBox: UnhookMetamethodDataType expects a string className")
+	assert(type(metamethod) == "string", "LewaBox: UnhookMetamethodDataType expects a string metamethod name")
+	local priv = Private[self]
+
+	if priv._datatypeHooks[className] then
+		priv._datatypeHooks[className][metamethod] = nil
+		if next(priv._datatypeHooks[className]) == nil then
+			priv._datatypeHooks[className] = nil
+		end
+	end
+end
+
+function PublicMethods:ClearMetamethodDataTypeHooks(className: string?): ()
+	local priv = Private[self]
+	if className then
+		assert(type(className) == "string", "LewaBox: ClearMetamethodDataTypeHooks expects a string or nil")
+		priv._datatypeHooks[className] = nil
+	else
+		_clear(priv._datatypeHooks)
+	end
+end
+
+--=====================
+--// PRIVATE METHODS
+--=====================
+
+function PrivateMethods._checkRestrictMatch(priv: ClassPrivate, code: string): ()
+	for _, entry in ipairs(priv._restrictMatch :: { Types.RestrictMatchEntry }) do
+		if string.find(code, entry.k) then
+			error(entry.err, 3)
+		end
+	end
+end
+--=====================
+--// DEFAULT ENVIRONMENT HELPERS
+--=====================
+
+local function buildDefaultEnvironment(includeRequire: boolean): { [string]: any }
+	local env: { [string]: any } = {}
+	for _, name in ipairs(DEFAULT_SAFE_GLOBALS :: { string }) do
+		local value = (_moduleEnv :: any)[name]
+		if value ~= nil then
+			if ISOLATED_LIBRARY_GLOBALS[name] and type(value) == "table" then
+				local copy: { [any]: any } = {}
+				for k, v in pairs(value) do copy[k] = v end
+				pcall(table.freeze, copy)
+				value = copy
+			end
+			env[name] = value
+		end
+	end
+	if includeRequire then
+		local req = (_moduleEnv :: any).require
+		if req ~= nil then
+			env.require = req
+		end
+	end
+	return env
+end
+
+local function buildSafeEnvGlobals(
+	self: Sandbox,
+	priv: SandboxPrivate,
+	envProvider: (() -> any)?,
+	subenvProvider: (() -> any)?
+): { [string]: (...any) -> ...any }
+	local function activeEnv(): any
+		if envProvider then
+			local provided = envProvider()
+			if provided ~= nil then return provided end
+		end
+		return priv.BaseEnvironment and priv.BaseEnvironment.env or nil
+	end
+
+	local function activeSubenv(): any
+		if subenvProvider then
+			local provided = subenvProvider()
+			if provided ~= nil then return provided end
+		end
+		return priv.BaseEnvironment and priv.BaseEnvironment.subenv or nil
+	end
+
+	local safe: { [string]: (...any) -> ...any } = {}
+
+	safe.getfenv = function(target: any): any
+		local env = activeEnv()
+		if type(target) == "function" then
+			local realTarget = self:GetRealOf(target) or target
+			if type(realTarget) == "function" and env ~= nil and _hostGetfenv(realTarget) == env then
+				return env
+			end
+			return nil
+		end
+		return env
+	end
+
+	safe.setfenv = function(target: any, newEnv: any): any
+		local env = activeEnv()
+		local realNew = self:GetRealOf(newEnv) or newEnv
+		if env == nil or (realNew ~= env and realNew ~= activeSubenv()) then
+			error("LewaBox: setfenv cannot switch to a foreign environment", 2)
+		end
+		if type(target) ~= "function" then
+			error("LewaBox: setfenv only accepts a sandbox function", 2)
+		end
+		local realTarget = self:GetRealOf(target) or target
+		if type(realTarget) ~= "function" or _hostGetfenv(realTarget) ~= env then
+			error("LewaBox: setfenv cannot change a foreign function", 2)
+		end
+		return target
+	end
+
+	local function safeCompile(name: string, code: any, envArg: any?): any
+		if type(code) ~= "string" then
+			return nil, string.format("bad argument #1 to '%s' (string expected)", name)
+		end
+		local active = activeEnv()
+		local target = active
+		if envArg ~= nil then
+			local realArg = self:GetRealOf(envArg) or envArg
+			if active == nil or (realArg ~= active and realArg ~= activeSubenv()) then
+				return nil, string.format("LewaBox: %s cannot switch to a foreign environment", name)
+			end
+			if realArg == activeSubenv() and realArg ~= active then
+				target = realArg
+			end
+		end
+		local ok, loaded = pcall(function()
+			return self:LoadString(code, target)
+		end)
+		if not ok then
+			return nil, tostring(loaded)
+		end
+		return loaded
+	end
+
+	safe.loadstring = function(code: any): any
+		return safeCompile("loadstring", code, nil)
+	end
+
+	safe.load = function(code: any, _chunkname: any, _mode: any, envArg: any): any
+		return safeCompile("load", code, envArg)
+	end
+
+	return safe
+end
+
+prepareExecutionEnv = function(self: Sandbox, priv: SandboxPrivate, env: any?): any
+	local baseProxy = priv.BaseEnvironment.env
+	if env == nil then return baseProxy end
+	if env == baseProxy then return env end
+	if priv._envProxies[env] then return env end
+	assert(type(env) == "table", "LewaBox: env must be a table")
+	local exemptGlobals: { [string]: boolean } = {}
+	for k in pairs(env) do
+		if type(k) == "string" then
+			exemptGlobals[k] = true
+		end
+	end
+	local envObj = Environment.new(self :: any, env, priv._readonlyGlobals, exemptGlobals)
+
+	local envProxy = envObj.env
+	priv._envProxies[envProxy] = true
+	local safe = buildSafeEnvGlobals(
+		self,
+		priv,
+		function() return envProxy end,
+		function() return env end
+	)
+	for _, name in ipairs({"getfenv", "setfenv", "loadstring", "load"}) do
+		local okPresent, value = pcall(function() return env[name] end)
+		if okPresent and value ~= nil then
+			envObj:DefineProperty(name, {
+				value = safe[name],
+				writeable = false,
+				configurable = false,
+			})
+		end
+	end
+	return envProxy
+end
+
+--=====================
+--// EXPOSED CONSTRUCTOR
+--=====================
+function Exposed.New(options: Types.SandboxOptions?): Sandbox
+	local opts = options or {}
+
+	-- PoisonMap
+	local poisonMap: Types.PoisonMap = {
+		Real     = setmetatable({} :: { [any]: any }, WEAK_KEYS :: any),
+		Poisoned = setmetatable({} :: { [any]: any }, WEAK_KEYS :: any),
+	}
+
+	-- Tracked values
+	local byTypeOf: { [string]: { any } } = setmetatable({}, {
+		__index = function(t: { [string]: { any } }, k: string): { any }
+			local list: { any } = setmetatable({}, WEAK_VALUES :: any)
+			t[k] = list
+			return list
+		end
+	})
+	local byPrimitive: { [string]: { any } } = setmetatable({}, {
+		__index = function(t: { [string]: { any } }, k: string): { any }
+			local list: { any } = setmetatable({}, WEAK_VALUES :: any)
+			t[k] = list
+			return list
+		end
+	})
+	local tracked: Types.TrackedValues = {
+		ByTypeOf    = byTypeOf,
+		ByPrimitive = byPrimitive,
+	} :: any
+
+	-- Build public instance
+	local self: Public = {
+		Terminated   = false,
+		IsTerminated = false,
+		OnTerminate  = Flux.new() :: Signal<string | boolean>,
+		OnUnterminate = Flux.new() :: Signal<>,
+		OnError      = Flux.new() :: Signal<string>,
+		OnExecute    = Flux.new() :: Signal<string?>,
+	}
+
+	-- Private state
+	local priv: Private = {
+		_id                = _newId(),
+		_tag               = opts.tag,
+		_verbose           = opts.verbose == true,
+		_startTime         = os.clock(),
+		_poisonMap         = poisonMap,
+		_imported          = setmetatable({} :: { [any]: any }, WEAK_KEYS :: any),
+		_exported          = setmetatable({} :: { [any]: any }, WEAK_KEYS :: any),
+		_blacklist         = setmetatable({} :: { [any]: any }, WEAK_KEYS :: any),
+		_classBlacklist    = {} :: { [string]: any },
+		_classTypeBlacklist= {} :: { [string]: any },
+		_rootBlacklist     = setmetatable({} :: { [Instance]: any }, WEAK_KEYS :: any),
+		_globalBlacklist   = {} :: { [string]: boolean },
+		_restrictedValues  = setmetatable({} :: { [any]: Types.RestrictionEntry }, WEAK_KEYS :: any),
+		_restrictedReturns = setmetatable({} :: { [any]: boolean }, WEAK_KEYS :: any),
+		_restrictedPatterns= {} :: { [string]: string },
+		_redirections      = setmetatable({} :: { [any]: Types.RedirectionEntry }, WEAK_KEYS :: any),
+		_tracked           = tracked,
+		_filterMode        = opts.filterMode or FilterModeEnum.Blacklist,
+		_requireMode       = opts.requireMode or RequireModeEnum.Roblox,
+		_requireHook       = nil :: Types.RequireHook?,
+		_modules           = opts.modules or {} :: { [any]: any },
+		_executor          = opts.executor :: Types.ExecutorFn?,
+		_restrictMatch     = opts.restrictMatch or {} :: { Types.RestrictMatchEntry },
+		_memoryLimitBytes  = opts.memoryLimitBytes,
+		_instructionLimit  = opts.instructionLimit,
+		_memoryBaseline    = if type(opts.memoryLimitBytes) == 'number' then gcinfo() * 1024 else nil,
+		_memoryCheckCounter= 0,
+		_tickSeq           = 0,
+		_timeoutStart      = nil,
+		_timeoutCheckCounter = 0,
+		_readonlyGlobals   = opts.readonlyGlobals == true,
+		_assetRequires     = opts.allowAssetRequires == true,
+		_defaultsRestricted= false,
+		_defaultsRedirected= false,
+		_activityEnabled   = false,
+		_emulatedScript    = nil :: Instance?,
+		_emulationEvents   = nil :: { RBXScriptConnection }?,
+		_profilingEnabled  = opts.profilingEnabled == true,
+		_timeoutSeconds = opts.timeoutSeconds,
+		_timeoutMessage = opts.timeoutMessage,
+		_timeoutThread  = nil,
+		_callCount         = 0,
+		_instructionCount  = 0,
+		_runDepth          = 0,
+		_executionTime     = 0.0,
+		_executionCount    = 0,
+		_errorCount        = 0,
+		_executorResults   = nil,
+		_originalExecutor  = nil,
+		_usingDefaultEnv   = false,
+		_safeGlobals       = nil,
+		_envProxies        = setmetatable({} :: { [any]: boolean }, WEAK_KEYS :: any),
+		_helperNonce       = _HELPER_NONCE,
+		_tickHelperName    = "__LewaBoxTick_" .. _HELPER_NONCE,
+		_packHelperName    = "__LewaBoxPack_" .. _HELPER_NONCE,
+		_tickHelper        = nil :: any,
+		_packHelper        = nil :: any,
+		-- New fields
+		_trackInstances    = opts.trackInstances == true,
+		_trackConnections  = opts.trackConnections == true,
+		_createdInstances  = {} :: { [Instance]: boolean },
+		_datatypeHooks = {} :: { [string]: { [string]: Types.MetamethodHook } },
+		_accessedInstances = {} :: { [Instance]: boolean },
+		_trackedConnections= {} :: { [RBXScriptConnection]: boolean },
+		_metamethodHooks   = {} :: { [Instance]: { [string]: Types.MetamethodHook } },
+		_defaultRedirectionKeys = {} :: { [any]: boolean },
+		_installingDefaults = false,
+	}
+
+	-- Link public and private
+	setmetatable(self, PublicAPI)
+	Private[self] = priv
+
+	priv._tickHelper = function(): ()
+		limitTick(self :: any, priv)
+	end
+	priv._packHelper = _packEnvelope
+
+	-- Build poison metatable
+	priv._poisonMetatable = buildPoisonMetatable(priv, self)
+	local mt = priv._poisonMetatable
+	mt.__sandbox = self
+
+	-- Activity
+	priv._activity = Activity.new(poisonMap)
+
+	-- Base environment
+	local baseEnv: { [string]: any }
+	local usingDefaultEnv = opts.env == nil
+	if opts.env then
+		if opts.isolateEnv then
+			baseEnv = {}
+			for k, v in pairs(opts.env) do
+				baseEnv[k] = v
+			end
+		else
+			baseEnv = opts.env
+		end
+	else
+		-- Default environments are allow-listed. They never inherit the module
+		-- environment, so Roblox host globals and host functions stay unreachable.
+		baseEnv = buildDefaultEnvironment(not opts.noRedirectorDefaults)
+	end
+
+	priv.BaseEnvironment = Environment.new(self :: any, baseEnv, opts.readonlyGlobals)
+	priv._usingDefaultEnv = usingDefaultEnv
+	priv._envProxies[priv.BaseEnvironment.env] = true
+	priv._safeGlobals = buildSafeEnvGlobals(self :: any, priv)
+
+	-- Replace stack-sensitive host functions with sandbox-bound versions.
+	-- Normal proxy wrapping runs them on the wrapper frame and exposes the host environment.
+	if opts.env then
+		for _, name in ipairs({"getfenv", "setfenv", "loadstring", "load"}) do
+			if priv.BaseEnvironment.subenv[name] ~= nil then
+				priv.BaseEnvironment:DefineProperty(name, {
+					value = priv._safeGlobals[name],
+					writeable = false,
+					configurable = false,
+				})
+			end
+		end
+	end
+
+	if opts.globals then
+		for k, v in pairs(opts.globals) do
+			self:SetGlobal(k, v)
+		end
+	end
+
+	-- Runner
+	priv._runner = Runner.new(self :: any)
+
+	-- Defaults
+	if not opts.noRestrictionDefaults then
+		self:RestrictionDefaults()
+	end
+	if not opts.noRedirectorDefaults then
+		self:RedirectorDefaults()
+	end
+
+	-- Import env
+	self:Import(priv.BaseEnvironment.env)
+
+	-- Apply metamethod hooks from options
+	if opts.metahooks then
+		for _, hookDef in ipairs(opts.metahooks) do
+			assert(type(hookDef.instance) == "Instance", "metahooks: instance must be an Instance")
+			assert(type(hookDef.metamethod) == "string", "metahooks: metamethod must be a string")
+			assert(type(hookDef.hook) == "function", "metahooks: hook must be a function")
+			self:HookMetamethod(hookDef.instance, hookDef.metamethod, hookDef.hook)
+		end
+	end
+
+	return self
+end
+
+function Exposed.Deserialize(state: { [string]: any }): Sandbox
+	assert(type(state) == "table", "LewaBox: deserialize expects a table")
+	assert(state.version == SERIALIZE_VERSION,
+		string.format("LewaBox: unsupported serialized version %s (expected %d)",
+			tostring(state.version), SERIALIZE_VERSION))
+
+	-- Rebuild restrict-match entries
+	local restrictMatch: { Types.RestrictMatchEntry } = {}
+	if type(state.restrictMatch) == "table" then
+		for _, entry in ipairs(state.restrictMatch) do
+			_insert(restrictMatch, { k = entry.k, err = entry.err })
+		end
+	end
+
+local filterMode = type(state.filterMode) == 'string' and FILTER_MODE_FROM_NAME[state.filterMode] or state.filterMode
+local requireMode = type(state.requireMode) == 'string' and REQUIRE_MODE_FROM_NAME[state.requireMode] or state.requireMode
+
+local newSB = Exposed.New({
+	filterMode       = filterMode,
+	requireMode      = requireMode,
+	readonlyGlobals  = state.readonlyGlobals,
+	allowAssetRequires = state.assetRequires,
+	tag              = state.tag,
+	profilingEnabled = state.profilingEnabled,
+	trackInstances   = state.trackInstances,
+	trackConnections = state.trackConnections,
+	timeoutSeconds   = state.timeoutSeconds,
+	timeoutMessage   = state.timeoutMessage,
+	restrictMatch    = restrictMatch,
+})
+
+	local priv = Private[newSB]
+
+	-- Restore globals (plain data only — no functions/instances)
+	if type(state.globals) == "table" then
+		newSB:MergeEnv(state.globals)
+	end
+
+	-- Restore global and primitive/type blacklists
+	if type(state.globalBlacklist) == "table" then
+		for k, v in pairs(state.globalBlacklist) do
+			if v then priv._globalBlacklist[k] = true end
+		end
+	end
+	if type(state.blacklist) == "table" then
+		for k, v in pairs(deserializeFilterMap(state.blacklist)) do
+			priv._blacklist[k] = v
+		end
+	end
+
+	-- Restore class-level blacklists
+	if type(state.classBlacklist) == "table" then
+		for k, v in pairs(deserializeFilterMap(state.classBlacklist)) do
+			priv._classBlacklist[k] = v
+		end
+	end
+	if type(state.classTypeBlacklist) == "table" then
+		for k, v in pairs(deserializeFilterMap(state.classTypeBlacklist)) do
+			priv._classTypeBlacklist[k] = v
+		end
+	end
+
+	-- Restore restricted patterns
+	if type(state.restrictedPatterns) == "table" then
+		for pat, msg in pairs(state.restrictedPatterns) do
+			priv._restrictedPatterns[pat] = msg
+		end
+	end
+
+	-- Restore timeout
+	if type(state.timeoutSeconds) == "number" then
+		newSB:SetTimeout(state.timeoutSeconds, state.timeoutMessage)
+	end
+
+	-- Restore instruction and memory limits
+	if type(state.instructionLimit) == "number" then
+		newSB:SetInstructionLimit(state.instructionLimit)
+	end
+	if type(state.memoryLimitBytes) == "number" then
+		newSB:SetMemoryLimit(state.memoryLimitBytes)
+	end
+
+	return newSB
+end
+
+--=====================
+--// EXPOSED MODULE
+--=====================
+
+return table.freeze(Exposed)

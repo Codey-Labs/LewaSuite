@@ -1,0 +1,86 @@
+-- Integer token kinds. Integers are faster to compare than strings.
+local Types = require(script.Parent.Parent.Types)
+
+
+local names: { string } = {
+	"Eof",
+	"Name",
+	"Number",
+	"String",
+	"InterpSimple",
+	"InterpBegin",
+	"InterpMid",
+	"InterpEnd",
+	-- keywords
+	"And",
+	"Break",
+	"Do",
+	"Else",
+	"Elseif",
+	"End",
+	"False",
+	"For",
+	"Function",
+	"If",
+	"In",
+	"Local",
+	"Nil",
+	"Not",
+	"Or",
+	"Repeat",
+	"Return",
+	"Then",
+	"True",
+	"Until",
+	"While",
+	-- punctuation and operators
+	"Plus",
+	"Minus",
+	"Star",
+	"Slash",
+	"DoubleSlash",
+	"Percent",
+	"Caret",
+	"Hash",
+	"Eq",
+	"EqEq",
+	"NotEq",
+	"Lt",
+	"Le",
+	"Gt",
+	"Ge",
+	"Dot",
+	"DotDot",
+	"DotDotDot",
+	"Question",
+	"Colon",
+	"DoubleColon",
+	"Semicolon",
+	"Comma",
+	"LParen",
+	"RParen",
+	"LBrace",
+	"RBrace",
+	"LBracket",
+	"RBracket",
+	"Arrow",
+	"At",
+	"Pipe",
+	"Amp",
+	"PlusEq",
+	"MinusEq",
+	"StarEq",
+	"SlashEq",
+	"DoubleSlashEq",
+	"PercentEq",
+	"CaretEq",
+	"DotDotEq",
+}
+
+local kinds: Types.TokenKindTable = { Names = names }
+for i, name in ipairs(names) do
+	kinds[name] = i
+end
+kinds.Names = table.freeze(names)
+
+return table.freeze(kinds)
