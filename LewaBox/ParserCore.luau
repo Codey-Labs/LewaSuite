@@ -386,6 +386,20 @@ local function tokenize(src: string, baseLine: number?, baseCol: number?): ({ To
 		throwParseError("Unfinished interpolated string", line, col)
 	end
 
+	local function skipQuotedEscape(): ()
+		if pos > n then
+			return
+		end
+		if charAt(src, pos) == "z" then
+			advance()
+			while pos <= n and isSpaceByte(string.byte(src, pos)) do
+				advance()
+			end
+		else
+			advance()
+		end
+	end
+
 	local function skipQuotedRaw(): ()
 		local quote = charAt(src, pos)
 		local sl, sc = line, col
@@ -394,9 +408,7 @@ local function tokenize(src: string, baseLine: number?, baseCol: number?): ({ To
 			local c = charAt(src, pos)
 			if c == "\\" then
 				advance()
-				if pos <= n then
-					advance()
-				end
+				skipQuotedEscape()
 			elseif c == quote then
 				advance()
 				return
@@ -514,9 +526,7 @@ local function tokenize(src: string, baseLine: number?, baseCol: number?): ({ To
 			local c = charAt(src, pos)
 			if c == "\\" then
 				advance()
-				if pos <= n then
-					advance()
-				end
+				skipQuotedEscape()
 			elseif c == quote then
 				break
 			elseif c == "\n" or c == "\r" then
