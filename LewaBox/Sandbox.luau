@@ -115,7 +115,7 @@ local Activity    = require(script.Parent:WaitForChild("Activity"))
 local Runner      = require(script.Parent:WaitForChild("Runner"))
 local Flux        = require(script.Parent:WaitForChild("Flux"))
 local OathLib     = require(script.Parent:WaitForChild("Oath"))
-local LuauParser  = require(script.Parent:WaitForChild("LuauParser"))
+local ParserCore  = require(script.Parent:WaitForChild("ParserCore"))
 
 type Signal<T...> = Flux.Signal<T...>
 type Oath<T> = OathLib.Oath<T>
@@ -345,11 +345,21 @@ end
 local function _lineStarts(code: string): { number }
 	local starts: { number } = { 1 }
 	local pos = 1
-	while true do
-		local nl = string.find(code, "\n", pos, true)
-		if not nl then break end
-		table.insert(starts, nl + 1)
-		pos = nl + 1
+	local len = #code
+	while pos <= len do
+		local b = string.byte(code, pos)
+		if b == 13 then
+			if pos < len and string.byte(code, pos + 1) == 10 then
+				pos += 1
+			end
+			table.insert(starts, pos + 1)
+			pos += 1
+		elseif b == 10 then
+			table.insert(starts, pos + 1)
+			pos += 1
+		else
+			pos += 1
+		end
 	end
 	return starts
 end
@@ -374,6 +384,9 @@ local function _collectInstrumentPositions(root: any, positions: { number }, see
 		seenNodes[node] = true
 
 		local kind = node.kind
+		if kind == "StatTypeAlias" or kind == "StatTypeFunction" or (type(kind) == "string" and string.sub(kind, 1, 4) == "Type") then
+			return
+		end
 		if kind == "StatWhile" or kind == "StatRepeat" or kind == "StatFor" or kind == "StatForIn" or kind == "ExprFunction" then
 			local body = node.body
 			local loc = type(body) == "table" and body.location or nil
@@ -385,7 +398,7 @@ local function _collectInstrumentPositions(root: any, positions: { number }, see
 		end
 
 		for key, value in pairs(node) do
-			if type(value) == "table" and key ~= "parent" and key ~= "cstNode" and key ~= "tokens" and key ~= "local" and key ~= "upvalue" then
+			if type(value) == "table" and key ~= "parent" and key ~= "_parent" and key ~= "cstNode" and key ~= "tokens" and key ~= "local" and key ~= "upvalue" then
 				walk(value)
 			end
 		end
@@ -394,7 +407,7 @@ local function _collectInstrumentPositions(root: any, positions: { number }, see
 end
 
 local function _instrumentUserCode(priv: SandboxPrivate, code: string, tickGlobalName: string): (string, string, string)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		local msg = "invalid syntax"
 		if type(result) == "table" then

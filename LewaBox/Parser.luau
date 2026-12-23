@@ -3,15 +3,15 @@
 --[[
 ????????????????????????????????????????????????????????????????????????????????
 ?  LewaBox.Parser                                                            ?
-?  Static analysis utilities for sandboxed code. Uses LuauParser to safely    ?
-?  analyze code without executing it. Returns (success, result) pairs with    ?
+?  Static analysis utilities for sandboxed code. Uses the built-in ParserCore ?
+?  to analyze code without executing it. Returns (success, result) pairs.     ?
 ?  proper error handling.                                                    ?
 ?  Now a class-based system with configurable safe AND dangerous functions.   ?
 ????????????????????????????????????????????????????????????????????????????????
 --]]
 
 local Types = require(script.Parent:WaitForChild("Types"))
-local LuauParser = require(script.Parent:WaitForChild("LuauParser"))
+local ParserCore = require(script.Parent:WaitForChild("ParserCore"))
 
 type Sandbox = any
 type Enums = Types.Enums
@@ -195,53 +195,84 @@ local function walkAST(node: any, callback: (node: any, depth: number) -> (boole
 		local stop = callback(node, depth)
 		if stop then return end
 
-		if node.kind == "StatBlock" then
+		local kind = node.kind
+		local childDepth = depth
+		if kind == "StatIf" or kind == "StatWhile" or kind == "StatRepeat" or kind == "StatFor" or kind == "StatForIn" or kind == "ExprFunction" then
+			childDepth = depth + 1
+		end
+
+		if kind == "ExprInterpString" then
+			for _, expr in ipairs(node.expressions or {}) do
+				walk(expr, childDepth)
+			end
+		elseif kind == "StatBlock" then
 			for _, child in ipairs(node.body or {}) do
-				walk(child, depth + 1)
+				walk(child, childDepth)
 			end
 		elseif node.kind == "StatIf" then
-			walk(node.condition, depth + 1)
-			walk(node.thenbody, depth + 1)
+			walk(node.condition, childDepth)
+			walk(node.thenbody, childDepth)
 			if node.elsebody then
-				walk(node.elsebody, depth + 1)
+				walk(node.elsebody, childDepth)
 			end
 		elseif node.kind == "StatWhile" or node.kind == "StatRepeat" then
-			walk(node.condition, depth + 1)
-			walk(node.body, depth + 1)
-		elseif node.kind == "StatFor" or node.kind == "StatForIn" then
-			walk(node.body, depth + 1)
+			walk(node.condition, childDepth)
+			walk(node.body, childDepth)
+		elseif node.kind == "StatFor" then
+			walk(node.from, childDepth)
+			walk(node.to, childDepth)
+			if node.step then walk(node.step, childDepth) end
+			walk(node.body, childDepth)
+		elseif node.kind == "StatForIn" then
+			for _, value in ipairs(node.values or {}) do
+				walk(value, childDepth)
+			end
+			walk(node.body, childDepth)
 		elseif node.kind == "ExprFunction" then
-			walk(node.body, depth + 1)
+			walk(node.body, childDepth)
+		elseif node.kind == "StatLocalFunction" or node.kind == "StatFunction" then
+			walk(node.func, childDepth)
+		elseif node.kind == "StatExpr" then
+			walk(node.expr, childDepth)
+		elseif node.kind == "StatCompoundAssign" then
+			walk(node.var, childDepth)
+			walk(node.value, childDepth)
+		elseif node.kind == "ExprIfElse" then
+			walk(node.condition, childDepth)
+			walk(node.trueExpr, childDepth)
+			if node.hasElse and node.falseExpr then walk(node.falseExpr, childDepth) end
+		elseif node.kind == "ExprInstantiate" then
+			walk(node.expr, childDepth)
 		elseif node.kind == "ExprCall" then
-			walk(node.func, depth + 1)
+			walk(node.func, childDepth)
 			for _, arg in ipairs(node.args or {}) do
-				walk(arg, depth + 1)
+				walk(arg, childDepth)
 			end
 		elseif node.kind == "ExprBinary" or node.kind == "ExprUnary" then
-			if node.left then walk(node.left, depth + 1) end
-			if node.right then walk(node.right, depth + 1) end
-			if node.expr then walk(node.expr, depth + 1) end
+			if node.left then walk(node.left, childDepth) end
+			if node.right then walk(node.right, childDepth) end
+			if node.expr then walk(node.expr, childDepth) end
 		elseif node.kind == "ExprTable" then
 			for _, item in ipairs(node.items or {}) do
-				if item.key then walk(item.key, depth + 1) end
-				if item.value then walk(item.value, depth + 1) end
+				if item.key then walk(item.key, childDepth) end
+				if item.value then walk(item.value, childDepth) end
 			end
 		elseif node.kind == "ExprIndexName" or node.kind == "ExprIndexExpr" then
-			walk(node.expr, depth + 1)
+			walk(node.expr, childDepth)
 			if node.index and type(node.index) ~= "string" then
-				walk(node.index, depth + 1)
+				walk(node.index, childDepth)
 			end
 		elseif node.kind == "StatLocal" or node.kind == "StatAssign" then
 			for _, value in ipairs(node.values or {}) do
-				walk(value, depth + 1)
+				walk(value, childDepth)
 			end
 		elseif node.kind == "StatReturn" then
 			for _, expr in ipairs(node.list or {}) do
-				walk(expr, depth + 1)
+				walk(expr, childDepth)
 			end
 		elseif node.kind == "ExprGroup" or node.kind == "ExprTypeAssertion" then
-			if node.expr then walk(node.expr, depth + 1) end
-			if node.annotation then walk(node.annotation, depth + 1) end
+			if node.expr then walk(node.expr, childDepth) end
+			if node.annotation then walk(node.annotation, childDepth) end
 		end
 	end
 
@@ -267,16 +298,24 @@ local function getFunctionName(node: any): string
 	return "<unknown>"
 end
 
+local function getExprName(node: any): string?
+	if node.kind == "ExprGlobal" then
+		return node.name
+	elseif node.kind == "ExprLocal" then
+		return node["local"] and node["local"].name or "<local>"
+	elseif node.kind == "ExprIndexName" then
+		local base = getExprName(node.expr)
+		if base then
+			return base .. (if node.op == 58 then ":" else ".") .. node.index
+		end
+		return node.index
+	end
+	return nil
+end
+
 local function getCalledFunctionName(node: any): string
 	if node.kind == "ExprCall" then
-		local func = node.func
-		if func.kind == "ExprGlobal" then
-			return func.name
-		elseif func.kind == "ExprIndexName" then
-			return func.index
-		elseif func.kind == "ExprLocal" then
-			return func["local"] and func["local"].name or "<local>"
-		end
+		return getExprName(node.func) or "<unknown>"
 	end
 	return "<unknown>"
 end
@@ -621,7 +660,7 @@ end
 
 -- 1. VarParse - Get all variables and their values
 function Parser:VarParse(autoResolve: boolean | ((node: any, sandbox: Sandbox) -> any)?, code: string): (boolean, { [string]: Types.VariableInfo }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -714,7 +753,7 @@ end
 
 -- 2. DependencyGraph - Map variable dependencies
 function Parser:DependencyGraph(code: string): (boolean, { [string]: Types.DependencyInfo }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -757,7 +796,7 @@ end
 
 -- 3. FunctionCallTree - Map function call relationships
 function Parser:FunctionCallTree(code: string): (boolean, { [string]: Types.FunctionCallInfo }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -774,18 +813,38 @@ function Parser:FunctionCallTree(code: string): (boolean, { [string]: Types.Func
 				calledBy = {},
 				isLocal = node.kind == "StatLocalFunction",
 			}
+		elseif node.kind == "ExprFunction" then
+			local funcName = getFunctionName(node)
+			calls[funcName] = calls[funcName] or {
+				name = funcName,
+				location = node.location,
+				calls = {},
+				calledBy = {},
+				isLocal = false,
+			}
 		end
 	end)
 
 	walkAST(result.root, function(node)
 		if node.kind == "ExprCall" then
 			local called = getCalledFunctionName(node)
-			local funcNode = node.func
+			local parent = node._parent
+			local callerName: string? = nil
+			while parent do
+				if parent.kind == "StatFunction" or parent.kind == "StatLocalFunction" or parent.kind == "ExprFunction" then
+					callerName = getFunctionName(parent)
+					break
+				end
+				parent = parent._parent
+			end
 
-			if funcNode.kind == "ExprLocal" or funcNode.kind == "ExprGlobal" then
-				local callerName = getVariableName(funcNode)
-				if callerName and calls[callerName] then
-					table.insert(calls[callerName].calls, called)
+			if callerName then
+				local info = calls[callerName]
+				if info then
+					table.insert(info.calls, called)
+					if calls[called] and not table.find(calls[called].calledBy, callerName) then
+						table.insert(calls[called].calledBy, callerName)
+					end
 				end
 			end
 		end
@@ -796,7 +855,7 @@ end
 
 -- 4. GlobalUsage - Find all global accesses
 function Parser:GlobalUsage(code: string): (boolean, { [string]: { Types.VariableUsage } }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -820,7 +879,7 @@ end
 
 -- 5. SecurityAudit - Find security risks (uses configurable dangerous functions)
 function Parser:SecurityAudit(code: string): (boolean, Types.AuditResult?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -898,7 +957,7 @@ end
 
 -- 6. CodeComplexity - Measure code complexity
 function Parser:CodeComplexity(code: string): (boolean, Types.ComplexityMetrics?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -919,9 +978,9 @@ function Parser:CodeComplexity(code: string): (boolean, Types.ComplexityMetrics?
 
 		if node.kind == "StatIf" then
 			metrics.branches = metrics.branches + 1
-		elseif node.kind == "StatWhile" or node.kind == "StatFor" or node.kind == "StatForIn" then
+		elseif node.kind == "StatWhile" or node.kind == "StatRepeat" or node.kind == "StatFor" or node.kind == "StatForIn" then
 			metrics.loops = metrics.loops + 1
-		elseif node.kind == "ExprFunction" or node.kind == "StatLocalFunction" or node.kind == "StatFunction" then
+		elseif node.kind == "ExprFunction" then
 			metrics.functions = metrics.functions + 1
 		elseif node.kind == "StatBlock" then
 			metrics.totalStatements = metrics.totalStatements + #(node.body or {})
@@ -933,7 +992,7 @@ end
 
 -- 7. VariableLifecycle - Track variable lifecycle
 function Parser:VariableLifecycle(code: string): (boolean, Types.VariableLifecycle?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -961,6 +1020,12 @@ function Parser:VariableLifecycle(code: string): (boolean, Types.VariableLifecyc
 					lifecycle[name].isUnused = false
 				end
 			end
+		elseif node.kind == "StatCompoundAssign" then
+			local name = getVariableName(node.var)
+			if name and lifecycle[name] then
+				table.insert(lifecycle[name].modified, node.location.begin.line + 1)
+				lifecycle[name].isUnused = false
+			end
 		end
 
 		if node.kind == "ExprLocal" then
@@ -977,7 +1042,7 @@ end
 
 -- 8. RequireTree - Map require dependencies
 function Parser:RequireTree(code: string): (boolean, { [string]: Types.RequireInfo }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -985,35 +1050,28 @@ function Parser:RequireTree(code: string): (boolean, { [string]: Types.RequireIn
 	local requires: { [string]: Types.RequireInfo } = {}
 
 	walkAST(result.root, function(node)
-		if node.kind == "StatLocal" or node.kind == "StatAssign" then
-			for _, value in ipairs(node.values or {}) do
-				if value.kind == "ExprCall" then
-					local funcName = getCalledFunctionName(value)
-					if funcName == "require" then
-						local target = "unknown"
-						local isAsset = false
-						local isString = false
+		if node.kind == "ExprCall" and getCalledFunctionName(node) == "require" then
+			local target = "unknown"
+			local isAsset = false
+			local isString = false
 
-						if #value.args > 0 then
-							local arg = value.args[1]
-							if arg.kind == "ExprConstantString" then
-								target = arg.value
-								isString = true
-							elseif arg.kind == "ExprConstantNumber" then
-								target = tostring(arg.value)
-								isAsset = true
-							end
-						end
-
-						requires[target] = {
-							target = target,
-							location = node.location,
-							isAsset = isAsset,
-							isString = isString,
-						}
-					end
+			if #node.args > 0 then
+				local arg = node.args[1]
+				if arg.kind == "ExprConstantString" then
+					target = arg.value
+					isString = true
+				elseif arg.kind == "ExprConstantNumber" then
+					target = tostring(arg.value)
+					isAsset = true
 				end
 			end
+
+			requires[target] = {
+				target = target,
+				location = node.location,
+				isAsset = isAsset,
+				isString = isString,
+			}
 		end
 	end)
 
@@ -1022,7 +1080,7 @@ end
 
 -- 9. CodeScent - Detect code smells
 function Parser:CodeScent(code: string): (boolean, { Types.CodeSmell }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -1030,17 +1088,18 @@ function Parser:CodeScent(code: string): (boolean, { Types.CodeSmell }?, { { loc
 	local smells: { Types.CodeSmell } = {}
 
 	walkAST(result.root, function(node, depth)
-		if depth > 3 then
+		local kind = node.kind
+		if depth >= 3 and (kind == "StatIf" or kind == "StatWhile" or kind == "StatRepeat" or kind == "StatFor" or kind == "StatForIn" or kind == "ExprFunction") then
 			table.insert(smells, {
 				type = Types.Enums.CodeSmellType.DeepNesting,
 				location = node.location,
-				description = string.format("Deep nesting detected (depth: %d)", depth),
+				description = string.format("Deep nesting detected (depth: %d)", depth + 1),
 				suggestion = "Consider refactoring with early returns or helper functions",
 				severity = Types.Enums.SecuritySeverity.Medium,
 			})
 		end
 
-		if node.kind == "ExprFunction" or node.kind == "StatLocalFunction" then
+		if kind == "ExprFunction" then
 			local body = node.body
 			if body and #(body.body or {}) > 20 then
 				table.insert(smells, {
@@ -1088,7 +1147,7 @@ end
 
 -- 10. ImpactAnalysis - Show what modifies a variable and what it affects
 function Parser:ImpactAnalysis(code: string, variable: string): (boolean, { modifiedBy: { string }, affects: { string } }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -1096,21 +1155,33 @@ function Parser:ImpactAnalysis(code: string, variable: string): (boolean, { modi
 	local modifiedBy: { string } = {}
 	local affects: { string } = {}
 
+	local function addUnique(list: { string }, value: string)
+		if not table.find(list, value) then
+			table.insert(list, value)
+		end
+	end
+
+	local function recordModifier(node: any, name: string?)
+		if name ~= variable then
+			return
+		end
+		local parent = node._parent
+		while parent do
+			if parent.kind == "ExprFunction" or parent.kind == "StatLocalFunction" or parent.kind == "StatFunction" then
+				addUnique(modifiedBy, getFunctionName(parent))
+				break
+			end
+			parent = parent._parent
+		end
+	end
+
 	walkAST(result.root, function(node)
 		if node.kind == "StatAssign" then
 			for _, var in ipairs(node.vars) do
-				local name = getVariableName(var)
-				if name == variable then
-					local parent = node._parent
-					while parent do
-						if parent.kind == "ExprFunction" or parent.kind == "StatLocalFunction" then
-							table.insert(modifiedBy, getFunctionName(parent))
-							break
-						end
-						parent = parent._parent
-					end
-				end
+				recordModifier(node, getVariableName(var))
 			end
+		elseif node.kind == "StatCompoundAssign" then
+			recordModifier(node, getVariableName(node.var))
 		end
 
 		if node.kind == "ExprLocal" then
@@ -1122,11 +1193,16 @@ function Parser:ImpactAnalysis(code: string, variable: string): (boolean, { modi
 						for _, var in ipairs(parent.vars) do
 							local target = getVariableName(var)
 							if target and target ~= variable then
-								table.insert(affects, target)
+								addUnique(affects, target)
 							end
 						end
+					elseif parent.kind == "StatCompoundAssign" then
+						local target = getVariableName(parent.var)
+						if target and target ~= variable then
+							addUnique(affects, target)
+						end
 					elseif parent.kind == "ExprCall" then
-						table.insert(affects, getCalledFunctionName(parent))
+						addUnique(affects, getCalledFunctionName(parent))
 					end
 					parent = parent._parent
 				end
@@ -1139,7 +1215,7 @@ end
 
 -- 11. TraceExecution - Simulate code execution tracing
 function Parser:TraceExecution(code: string, maxSteps: number?): (boolean, { Types.TraceStep }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
@@ -1215,7 +1291,18 @@ function Parser:TraceExecution(code: string, maxSteps: number?): (boolean, { Typ
 				args = nil,
 				functionName = nil,
 			})
-		elseif node.kind == "StatWhile" or node.kind == "StatFor" then
+		elseif node.kind == "StatCompoundAssign" then
+			stepCount = stepCount + 1
+			table.insert(steps, {
+				line = line,
+				action = Types.Enums.TraceAction.Modify,
+				variable = getVariableName(node.var),
+				value = "<unknown>",
+				oldValue = nil,
+				args = nil,
+				functionName = nil,
+			})
+		elseif node.kind == "StatWhile" or node.kind == "StatRepeat" or node.kind == "StatFor" or node.kind == "StatForIn" then
 			stepCount = stepCount + 1
 			table.insert(steps, {
 				line = line,
@@ -1226,7 +1313,7 @@ function Parser:TraceExecution(code: string, maxSteps: number?): (boolean, { Typ
 				args = nil,
 				functionName = nil,
 			})
-		elseif node.kind == "ExprFunction" or node.kind == "StatLocalFunction" then
+		elseif node.kind == "ExprFunction" then
 			stepCount = stepCount + 1
 			table.insert(steps, {
 				line = line,
@@ -1260,7 +1347,7 @@ end
 
 -- 12. ImportAnalysis - Find all imports/requires
 function Parser:ImportAnalysis(code: string): (boolean, { [string]: Types.ImportInfo }?, { { location: Types.Location, message: string } }?)
-	local ok, result = LuauParser.parse(code)
+	local ok, result = ParserCore.parse(code)
 	if not ok then
 		return false, nil, result.errors
 	end
