@@ -6,7 +6,8 @@ pretrained model helpers, a custom-element Flow tensor type, and a built-in veri
 suite.
 
 - Version: `6.0.0` (`LewaTorch.Version`)
-- Source language: Luau (`--!strict`, `--!optimize 2` in every module)
+- Source language: Luau. Most modules start with `--!strict` and `--!optimize 2`; a few
+  legacy shim modules do not.
 - Public types: each exposed function, method, constructor, callback and exported type
   has a concrete Luau type. Public types do not use `any`, `unknown` or `*error-type*`;
   dynamic runtime state uses `Types.RuntimeValue`.
@@ -22,11 +23,13 @@ suite.
 | `init.luau` | Source of the child ModuleScript named `init` (the engine). Registers the ops and kernels and builds the root API. |
 | `Core/`, `Kernels/`, `Ops/`, `Execution/`, `Autograd/` | Storage and dtypes, kernels, op wrappers, router and backward engine. |
 | `NN/`, `Modules/` | Activations, normalization, losses, functional ops, optimizers, metrics; layers and model blocks. |
-| `Models/`, `Data/`, `Serialization/`, `Checkpoint.luau` | Model definitions, datasets and loaders, save/load and checkpoints. |
+| `Models/`, `Data/`, `Serialization/`, `Checkpoint.luau`, `IO/` | Model definitions, datasets and loaders, save/load and checkpoints, GGUF and ONNX readers. |
 | `Flow/` | Flow tensors, whose elements are user-defined types. |
-| `Compiler/`, `Graph/`, `Graphs/`, `Parallel/` | Graph compilation, graph capture and worker pools. |
+| `Compiler/`, `Graph/`, `Parallel/` | Graph compilation, graph capture and worker pools. |
 | `FFT.luau`, `Linalg.luau`, `Special.luau`, `Signal.luau`, `Distributions.luau`, `Random/` | FFT, linear algebra, special functions, signal processing, distributions, RNG. |
+| `Utils/`, `Diagnostics/` | Debug, memory and parallel helpers; timing, metrics, watch and benchmark tools. |
 | `Extra.luau`, `RootExtra.luau`, `Func.luau`, `Amp.luau`, `AutogradAPI.luau`, `Testing.luau` | PyTorch-compatibility surface, functional transforms, AMP, autograd helpers, `torch.testing` assertions. |
+| `Graphs/`, `Kernel/` | Small legacy alias modules that forward to `Graph` and `Kernels`. |
 | `Verification*.luau` | The test suite. |
 
 Documentation:
@@ -36,24 +39,32 @@ Documentation:
 
 ## Installation
 
-LewaTorch is a tree of ModuleScripts. Rebuild the tree in Studio with the same names and
-nesting:
+LewaTorch is a tree of ModuleScripts. Build the same tree in Studio at `Workspace.LewaTorch`:
 
-1. Create a ModuleScript named `LewaTorch` (for example in `Workspace`) and paste
-   `LewaTorch.luau` into its `Source`.
-2. Add `init.luau` as a child ModuleScript named `init` under it.
-3. Add the rest of the tree under the root: folders stay folders, and each `.luau` file
-   becomes a ModuleScript named after the file without `.luau`
-   (`Core/Tensor/Tensor.luau` becomes `Core.Tensor.Tensor`).
+1. Create a ModuleScript named `LewaTorch` at `Workspace.LewaTorch` and put
+   `LewaTorch.luau` in its `Source`.
+2. Add `init.luau` under it as a child ModuleScript named `init`.
+3. Add the rest of the tree under the root with this rule:
+   - A file `Name.luau` becomes a ModuleScript named `Name`.
+   - A folder becomes a Folder, unless a file with the same name sits beside it
+     (`Flux.luau` with `Flux/`, `Utils.luau` with `Utils/`, and inside `Utils/`:
+     `Debug.luau` with `Debug/`, `Memory.luau` with `Memory/`, `Parallel.luau` with
+     `Parallel/`). In that case the folder's contents are children of that ModuleScript,
+     not a separate Folder.
 
-Then require the root:
+   For example, `Core/Tensor/Tensor.luau` is the ModuleScript
+   `Workspace.LewaTorch.Core.Tensor.Tensor`, and `Flux/Promise.luau` is the child
+   `Promise` of the `Flux` ModuleScript.
+4. Require the root:
 
 ```lua
 local LewaTorch = require(workspace.LewaTorch)
 ```
 
 Modules find each other with `script.Parent` and `script.init`, so keep the names and
-nesting exact. Do not flatten the folders.
+nesting exact. Keep the tree at `Workspace.LewaTorch`: the examples assume that path, and
+a few legacy modules (`Graphs/*`, `Kernel/*`, `Serialization/Version.luau`) require
+`game.Workspace.LewaTorch` directly.
 
 ## Quick start
 
