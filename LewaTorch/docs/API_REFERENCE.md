@@ -387,7 +387,7 @@ tensor:map2(other: Tensor, fn: BinaryOp): Tensor
 tensor:map_(fn: UnaryOp): Tensor
 tensor:masked_fill(mask: Tensor, value: number): Tensor
 tensor:masked_select(mask: Tensor): Tensor
-tensor:matmul(other: Tensor): Tensor  -- 2-D x 2-D kernel; 1-D·1-D -> dot ({1}), 2-D·1-D -> mv, 1-D x 2-D -> squeeze, N-D batched -> broadcast expand + bmm (174gq)
+tensor:matmul(other: Tensor): Tensor  -- 2-D x 2-D kernel; 1-D·1-D -> dot ({1}), 2-D·1-D -> mv, 1-D x 2-D -> squeeze, N-D batched -> broadcast expand + bmm
 tensor:max(dim: number?, keepdim: boolean?): Tensor  -- dim backward = first-winner scatter via shared Core.Tensor.Op.MaxMinBackward span helper (tasks 213/215)
 tensor:maximum(other: Tensor | number): Tensor  -- elementwise max; autograd matches root maximum
 tensor:mean(dim: number?, keepdim: boolean?): Tensor
