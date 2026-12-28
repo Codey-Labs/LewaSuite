@@ -832,6 +832,9 @@ function M.Run(kit: { [string]: TypesMod.RuntimeValue }): number
         local okArgs, errArgs = pcall(function() return src(1) end)
         check(not okArgs and string.find(tostring(errArgs), 'takes no arguments', 1, true) ~= nil,
             '806: calling a tensor with arguments raises a clear error', tostring(errArgs))
+        local okTensorData, errTensorData = pcall(function() return Root(src) end)
+        check(not okTensorData and string.find(tostring(errTensorData), 'not a Tensor', 1, true) ~= nil,
+            '806: LewaTorch(tensor) instead of a number or table raises a named error', tostring(errTensorData))
         local dead = Root.tensor({ 1 })
         dead:destroy()
         local okDead, errDead = pcall(function() return dead() end)

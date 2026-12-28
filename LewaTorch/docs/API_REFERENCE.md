@@ -47,7 +47,7 @@ All functions in this section are fields of the table returned by `require(works
 
 ```lua
 LewaTorch.new(
-    data: number | {number} | Tensor,
+    data: number | {number},   -- a tensor argument raises a named error; use t:clone()
     shape: {number}?,
     requires_grad: boolean?,
     dtype: DType?
@@ -285,7 +285,7 @@ t[{...}] = scalar|Tensor        -- in-place slice write; fixed shape, broadcast 
 t[i] = number                   -- flat write to element i (negative i counts from the back)
 ```
 
-Positive-step slices return shared-storage views. Negative-step slices return contiguous copies. `tensor[{...}]` can return a 0D tensor for single-element dim-1 selections. See section 2.1 for the accepted slice key forms.
+Positive-step slices return shared-storage views. Negative-step slices return contiguous copies. `tensor[{...}]` can return a 0D tensor for single-element dim-1 selections. See `LEWATORCH.md` for the full slice rules.
 
 Operators:
 
@@ -389,13 +389,13 @@ tensor:map2(other: Tensor, fn: BinaryOp): Tensor
 tensor:map_(fn: UnaryOp): Tensor
 tensor:masked_fill(mask: Tensor, value: number): Tensor
 tensor:masked_select(mask: Tensor): Tensor
-tensor:matmul(other: Tensor): Tensor  -- 2-D x 2-D kernel; 1-D·1-D -> dot ({1}), 2-D·1-D -> mv, 1-D x 2-D -> squeeze, N-D batched -> broadcast expand + bmm
+tensor:matmul(other: Tensor): Tensor  -- 2-D x 2-D kernel; 1-D·1-D -> dot ({1}), 2-D·1-D -> mv, 1-D x 2-D -> squeeze, N-D batched -> broadcast expand + bmm (174gq)
 tensor:max(dim: number?, keepdim: boolean?): Tensor  -- dim backward = first-winner scatter via shared Core.Tensor.Op.MaxMinBackward span helper (tasks 213/215)
-tensor:maximum(other: Tensor | number): Tensor  -- elementwise max; autograd matches root maximum
+tensor:maximum(other: Tensor | number): Tensor  -- elementwise max; autograd matches root maximum (task 183a)
 tensor:mean(dim: number?, keepdim: boolean?): Tensor
 tensor:median(dim: number?): (Tensor, Tensor)
 tensor:min(dim: number?, keepdim: boolean?): Tensor  -- dim backward shares the MaxMinBackward span scatter; flattened reference at _G.__lewaTorchMaxBwdGeneralRef=true
-tensor:minimum(other: Tensor | number): Tensor  -- elementwise min; autograd matches root minimum
+tensor:minimum(other: Tensor | number): Tensor  -- elementwise min; autograd matches root minimum (task 183a)
 tensor:mul(other: Tensor | number): Tensor
 tensor:mul_(other: Tensor | number): Tensor
 tensor:mv(vec: Tensor): Tensor
@@ -631,10 +631,10 @@ Functional.alpha_dropout(x: Tensor, p: number?, training: boolean?): Tensor
 Functional.avg_pool1d(input: Tensor, kernelSize: number, stride: number?, padding: number?, ceilMode: boolean?, countIncludePad: boolean?): Tensor
 Functional.avg_pool2d(input: Tensor, kernelSize: number | {number}, stride: number | {number}?, padding: number | {number}?, ceilMode: boolean?, countIncludePad: boolean?): Tensor
 Functional.avg_pool3d(input: Tensor, kernelSize: number | {number}, stride: number | {number}?, padding: number | {number}?, ceilMode: boolean?, countIncludePad: boolean?): Tensor
--- avg_pool1d/2d/3d: countIncludePad defaults to true (divide by the full kernel area); pass false to divide each window by its in-bounds tap count.
+-- avg_pool1d/2d/3d: countIncludePad defaults to true (divide by the full kernel area); pass false to divide each window by its in-bounds tap count (task 218).
 Functional.bernoulli(input: Tensor, rng: (() -> number)?): Tensor
 Functional.bilinear(input1: Tensor, input2: Tensor, weight: Tensor, bias: Tensor?): Tensor
--- Functional-only: there is no Tensor:bilinear method; call Functional.bilinear or the root wrapper.
+-- Functional-only: there is no Tensor:bilinear method (task 239); SC.bilinear/the root wrapper forward here.
 Functional.binary_cross_entropy(prediction: Tensor, target: Tensor): Tensor
 Functional.binary_cross_entropy_with_logits(logits: Tensor, target: Tensor): Tensor
 Functional.bmm(input: Tensor, other: Tensor): Tensor
@@ -648,8 +648,8 @@ Functional.conv3d(input: Tensor, weight: Tensor, bias: Tensor?, stride: number |
 Functional.conv_transpose1d(input: Tensor, weight: Tensor, bias: Tensor?, stride: number?, padding: number?, outputPadding: number?, groups: number?, dilation: number?): Tensor
 Functional.conv_transpose2d(input: Tensor, weight: Tensor, bias: Tensor?, stride: number | {number}?, padding: number | {number}?, outputPadding: number | {number}?, groups: number?, dilation: number | {number}?): Tensor
 Functional.conv_transpose3d(input: Tensor, weight: Tensor, bias: Tensor?, stride: number | {number}?, padding: number | {number}?, outputPadding: number | {number}?, groups: number?, dilation: number | {number}?): Tensor
--- conv_transpose2d/3d backward is the span gather/correlation in Execution/ConvTransposeBackward; outputPadding=1 is pinned.
--- Execution.Operation.Register asserts on duplicate names; Operation.RegisteredNames() lists every registration in order. Ops/Convolution owns conv2d/conv3d/conv_transpose2d/conv_transpose3d.
+-- conv_transpose2d/3d backward is the span gather/correlation in Execution/ConvTransposeBackward (task 224); outputPadding=1 hand-pinned (task 225).
+-- Execution.Operation.Register asserts on duplicate names; Operation.RegisteredNames() lists every registration in order (task 226). Ops/Convolution owns conv2d/conv3d/conv_transpose2d/conv_transpose3d.
 -- Core.Tensor.Op.SpanIO (tasks 228/229) exports readAll, readNumbers, writeAll, makeAccessor, copyFlat and makeWriter shared by Op/ScatterAdd, Op/IndexAdd, Op/Bincount and Op/RepeatInterleave.
 Functional.cosine_embedding_loss(x1: Tensor, x2: Tensor, target: Tensor, margin: number?): Tensor
 Functional.cosine_similarity(x1: Tensor, x2: Tensor, dim: number?, eps: number?): Tensor
@@ -701,7 +701,7 @@ Functional.one_hot(indices: Tensor, numClasses: number): Tensor
 Functional.outer(input: Tensor, other: Tensor): Tensor
 Functional.pack_padded_sequence(input: Tensor, lengths: Tensor, batchFirst: boolean?, enforceSorted: boolean?): Tensor
 Functional.pad(input: Tensor, padding: {number}, mode: string?, value: number?): Tensor
--- pad: mode "constant" is differentiable (built from narrow/cat borders); replicate/reflect/circular raise on a grad-tracking input.
+-- pad: mode "constant" is differentiable (built from narrow/cat borders); replicate/reflect/circular raise on a grad-tracking input (task 223).
 Functional.pad_packed_sequence(input: Tensor, batchFirst: boolean?, paddingValue: number?): Tensor
 Functional.pad_sequence(sequences: {Tensor}, batchFirst: boolean?, paddingValue: number?): Tensor
 Functional.pairwise_distance(x1: Tensor, x2: Tensor, p: number?, eps: number?): Tensor
@@ -763,23 +763,23 @@ Metrics.sparsity(values: Tensor): number
 ```lua
 -- NN.Image
 Image.interpolate(input: Tensor, size: { number }, mode: string?, opts: { align_corners: boolean? }?): Tensor
--- mode (default "nearest"): "nearest" | "bilinear" | "area" (adaptive avg-pool windows) |
--- "bicubic" (Keys a=-0.5, exact for quadratics in the interior).
+-- mode (default "nearest"): "nearest" | "bilinear" | "area" (adaptive avg-pool windows, task 207) |
+-- "bicubic" (Keys a=-0.5, exact for quadratics in the interior, task 207).
 -- Pass "area" explicitly when shrinking; default remains "nearest" for PyTorch compatibility.
 Image.recommendedMode(input: Tensor, size: { number }): string
--- Returns "area" only when both H_out < H_in and W_out < W_in, else "nearest".
--- Differentiable: bilinear backward scatters grad * weights to the four corners;
+-- Returns "area" only when both H_out < H_in and W_out < W_in, else "nearest" (task 207b).
+-- Differentiable (task 205/207): bilinear backward scatters grad * weights to the four corners;
 -- nearest/area scatter to the selected cell/window; bicubic scatters over the 4x4 taps.
--- Modules.Upsample (in Modules/Extra.luau, exported by Modules aggregate)
+-- Modules.Upsample (task 205; in Modules/Extra.luau, exported by Modules aggregate)
 Modules.Upsample.new(size: number | {number}, mode: string?, opts: {align_corners: boolean?}?): Module
 -- forward(input) delegates to Image.interpolate(input, {H_out, W_out}, mode, opts).
 
 -- NN.Checkpoint: runs module forward with autograd off and records one recompute node.
--- Captures/restores Core.RNG around recompute so Dropout masks match;
+-- Captures/restores Core.RNG around recompute so Dropout masks match (task 208);
 -- non-function/non-table segment (or table without forward) raises segment error (211a).
--- Accepts one Tensor, a list/tuple table of Tensors, or varargs; returns one grad per input.
+-- Accepts one Tensor, a list/tuple table of Tensors, or varargs; returns one grad per input (task 209).
 Checkpoint.checkpoint(module: CheckpointModule, ...: Tensor): Tensor
--- Core.RNG: deterministic xorshift32 stream used by Dropout by default.
+-- Core.RNG (task 208): deterministic xorshift32 stream used by Dropout by default.
 RNG.seed(n: number)            -- integer 0..2147483647; 0 maps to state 1
 RNG.get_state(): number        -- current 32-bit state
 RNG.set_state(s: number)       -- integer 0..4294967295; 0 maps to 1
@@ -789,19 +789,19 @@ RNG.uniform(): number          -- next_u32() / 2^32
 -- `module` is a function (Tensor) -> Tensor or an object with a forward method.
 -- If `input.requires_grad` is false, returns a plain detached tensor with no checkpoint node.
 
--- NN.Einsum (ellipsis "...ij,...jk->...ik" and trailing {optimize = boolean?})
+-- NN.Einsum (task 196: ellipsis "...ij,...jk->...ik" and trailing {optimize = boolean?})
 Einsum.einsum(equation: string, ...: Tensor | {optimize: boolean?}): Tensor
 -- Missing trailing options means optimize = false (left-to-right broadcast for 3+ operands).
 -- optimize = true greedily contracts the smallest intermediate pair; same values (float tolerance).
 ```
 
-### VerificationAPI modules
+### VerificationAPI modules (task 196a)
 
 `LewaTorch.VerificationAPI` is the dispatcher; its pins live in the sibling modules `VerificationAPIPart1`,
 `VerificationAPIPart2`, and `VerificationAPIPart3`, called in that order with the same labels and seed. `Run(kit)`
 returns the total pin count.
 
-### Diagnostics.Watch (`Diagnostics/Watch.luau`; root `LewaTorch.Diagnostics.watch`)
+### Diagnostics.Watch (`Diagnostics/Watch.luau`, task 204; root `LewaTorch.Diagnostics.watch`)
 
 ```lua
 LewaTorch.Diagnostics.watch(name: string, tensor: Tensor, opts: {bins: number?}?): {name, step, count, mean, min, max, sparsity, hist}
@@ -815,7 +815,7 @@ Watch.setPrinter(fn: ((string) -> ())?): ()  -- nil restores print; used to obse
 ```
 
 Records are compact snapshots (no tensor or element history retained); multiple watches of a name in one step form one
-record after `Watch.step()`, and memory stays O(names * bins) for any number of steps. `summary` prints one
+record after `Watch.step()`, and memory stays O(names * bins) for any number of steps (task 204a). `summary` prints one
 line per watched name and clears the epoch. Empty names, non-tensors, non-positive/non-integer bins and a bins change for
 a name inside one step are refused.
 
@@ -1575,7 +1575,7 @@ LewaTorch.random.random_(tensor: Tensor): Tensor
 
 New root fields when absent (existing names are kept): `zeros_like`, `ones_like`, `full_like`, `empty_like`, `rand_like`, `randn_like`, `randint_like`, `logspace`, `range`, `as_tensor`, `scalar_tensor`, `empty`, `empty_strided`, `clamp`, `maximum`, `minimum`, `where`, `isclose`, `equal`, `nan_to_num`, `aminmax`, `count_nonzero`, `nanmean`, `nansum`, `topk`, `sort`, `quantile`, `tensor_split`, `tile`, `roll`, `rot90`, `diagonal`, `diag`, `diag_embed`, `movedim`, `moveaxis`, `numel`, `is_nonzero`, `result_type`, `promote_types`, `can_cast`, `is_floating_point`, `is_complex`, `is_signed`, `get_default_dtype`, `set_default_dtype`, `finfo`, `iinfo`, `set_printoptions`, `get_printoptions`, `inference_mode`, `manual_seed`, `save`, `load`, `addcmul`, `addcdiv`, `bitwise_and`, `bitwise_or`, `bitwise_xor`, `bitwise_not`, `bitwise_left_shift`, `bitwise_right_shift`, `lerp`, `frac`, `square`, `nan_to_num`, `signbit`, `logical_not`, aliases such as `abs`, `all`, `allclose`, `amax`, `amin`, `any`, `argmax`, `argmin`, `argsort`, `asarray`, `atleast_1d/2d/3d`, `broadcast_to`, `cat`, `chunk`, `clip`, `clone`, `column_stack`, `concat`, `concatenate`, `contiguous`, `cos`, `cumprod`, `cumsum`, `detach`, `dsplit`, `dstack`, `eq`, `exp`, `expand_as`, `flatten`, `flip`, `floor`, `from_numpy`, `ge`, `gt`, `hsplit`, `hstack`, `kthvalue`, `le`, `log`, `log10`, `log1p`, `log2`, `log_softmax`, `logsumexp`, `lt`, `max`, `mean`, `median`, `min`, `narrow`, `ne`, `neg`, `norm`, `permute`, `prod`, `ravel`, `reciprocal`, `relu`, `reshape`, `round`, `row_stack`, `select`, `sigmoid`, `sign`, `sin`, `softmax`, `softplus`, `split`, `sqrt`, `squeeze`, `stack`, `std`, `swapaxes`, `swapdims`, `t`, `tan`, `tanh`, `transpose`, `tril`, `triu`, `true_divide`, `unbind`, `unsqueeze`, `var`, `view`, `vsplit`, `vstack`, `where`, `zeros_like`.
 
-**Root-level PyTorch wrappers:** 63 names reachable at root as thin forwarders to the existing implementation. Tensor-method wrappers: `bincount`, `bmm`, `cdist`, `gather`, `index_add`, `index_select`, `masked_fill`, `masked_select`, `mv`, `pdist`, `repeat_interleave`, `scatter_add`. `NN.Functional` wrappers: `adaptive_avg_pool1d`, `adaptive_max_pool1d`, `addmm`, `alpha_dropout`, `avg_pool1d`, `bilinear`, `binary_cross_entropy_with_logits`, `celu`, `conv1d`, `conv2d`, `conv3d`, `conv_transpose1d`, `conv_transpose2d`, `conv_transpose3d`, `cosine_embedding_loss`, `cosine_similarity`, `ctc_loss`, `dot`, `dropout`, `embedding`, `feature_alpha_dropout`, `group_norm`, `hinge_embedding_loss`, `kl_div`, `kron`, `layer_norm`, `margin_ranking_loss`, `matmul`, `max_pool1d`, `max_pool2d`, `max_pool3d`, `mm`, `outer`, `pairwise_distance`, `poisson_nll_loss`, `prelu`, `rms_norm`, `rrelu`, `selu`, `triplet_margin_loss`, `vdot` (`layer_norm`/`rms_norm` take the normalized shape as a Lua table, e.g. `{3}`). `histogram(values, bins?, min?, max?)` forwards to `NN.Metrics.histogram`. `bincount(input, weights?, minlength?)` accepts a PyTorch weights tensor (or the older `bincount(input, minlength)` shorthand). Root aliases added: `rfft2`, `irfft2`, `zeta`, `erfcx`, `log_ndtr`, `xlog1py`, `psi`, `get_rng_state`, `set_rng_state`.
+**Root-level PyTorch wrappers (174gp):** 63 names reachable at root as thin forwarders to the existing implementation. Tensor-method wrappers: `bincount`, `bmm`, `cdist`, `gather`, `index_add`, `index_select`, `masked_fill`, `masked_select`, `mv`, `pdist`, `repeat_interleave`, `scatter_add`. `NN.Functional` wrappers: `adaptive_avg_pool1d`, `adaptive_max_pool1d`, `addmm`, `alpha_dropout`, `avg_pool1d`, `bilinear`, `binary_cross_entropy_with_logits`, `celu`, `conv1d`, `conv2d`, `conv3d`, `conv_transpose1d`, `conv_transpose2d`, `conv_transpose3d`, `cosine_embedding_loss`, `cosine_similarity`, `ctc_loss`, `dot`, `dropout`, `embedding`, `feature_alpha_dropout`, `group_norm`, `hinge_embedding_loss`, `kl_div`, `kron`, `layer_norm`, `margin_ranking_loss`, `matmul`, `max_pool1d`, `max_pool2d`, `max_pool3d`, `mm`, `outer`, `pairwise_distance`, `poisson_nll_loss`, `prelu`, `rms_norm`, `rrelu`, `selu`, `triplet_margin_loss`, `vdot` (`layer_norm`/`rms_norm` take the normalized shape as a Lua table, e.g. `{3}`). `histogram(values, bins?, min?, max?)` forwards to `NN.Metrics.histogram`. `bincount(input, weights?, minlength?)` accepts a PyTorch weights tensor (or the older `bincount(input, minlength)` shorthand); task 229. Root aliases added: `rfft2`, `irfft2`, `zeta`, `erfcx`, `log_ndtr`, `xlog1py`, `psi`, `get_rng_state`, `set_rng_state`.
 
 `LewaTorch.save(value: SerializedValue, path: string?) -> buffer?` encodes numbers, booleans, strings, tables, and Tensors into a portable `"LTS1"` buffer. `LewaTorch.load(source: buffer | string) -> SerializedValue` decodes it. When `save` gets a path string the buffer is kept in an in-memory store for `load(path)` in the same session.
 
@@ -1615,7 +1615,7 @@ BatchNorm1d.new(num_features: number, eps: number?, momentum: number?, affine: b
 BatchNorm1d:forward(input: Tensor): Tensor  -- 2-D [N,C] or 3-D [N,C,L]
 BatchNorm2d.new(num_features: number, eps: number?, momentum: number?, affine: boolean?, track_running_stats: boolean?): BatchNorm2d
 BatchNorm2d:forward(input: Tensor): Tensor  -- 4-D [N,C,H,W]; running_mean/running_var/num_batches_tracked buffers
--- train(): batch stats + unbiased-var running update at momentum; eval(): stored running stats, buffers unchanged
+-- train(): batch stats + unbiased-var running update at momentum; eval(): stored running stats, buffers unchanged (task 212)
 
 Activations and padding: `PReLU`, `RReLU`, `CELU`, `SELU`, `Hardtanh`, `Hardsigmoid`, `Hardswish`, `Mish`, `Softsign`, `LogSigmoid`, `GLU`, `LogSoftmax`, `ZeroPad2d`, `ConstantPad1d`, `ConstantPad2d`, `ConstantPad3d`, `ReflectionPad1d`, `ReflectionPad2d`, `ReflectionPad3d`, `ReplicationPad1d`, `ReplicationPad2d`, `ReplicationPad3d`, `CircularPad1d`, `CircularPad2d`, `CircularPad3d`.
 

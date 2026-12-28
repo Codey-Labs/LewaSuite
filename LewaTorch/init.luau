@@ -103,7 +103,10 @@ local function checkDType(v: RuntimeValue, fnName: string, position: number): DT
 end
 
 -- Tensor constructors
-function LewaTorch.new(data: number | {number} | Tensor, shape: {number}?, requires_grad: boolean?, dtype: DType?): Tensor
+function LewaTorch.new(data: number | {number}, shape: {number}?, requires_grad: boolean?, dtype: DType?): Tensor
+    if type(data) == "table" and Tensor.is_tensor(data) then
+        error("LewaTorch.new: data must be a number or a table of numbers, not a Tensor; use tensor:clone() to copy a tensor", 2)
+    end
     local rg = checkRequiresGrad(requires_grad, "new", 3)
     local dt = checkDType(dtype, "new", 4)
     local opts = if dt ~= nil then { dtype = dt } else nil
@@ -740,8 +743,10 @@ LewaTorch.Extra = Extra
 -- Task 806: the module table is callable: LewaTorch(data, shape?, requires_grad?, dtype?)
 -- is an alias for LewaTorch.new. The local result of setmetatable carries the callable type
 -- so the public type keeps both the module fields and RootExtraAPI.
+-- Keep the result in a named local: on Luau 0.751, intersecting a bare setmetatable(...)
+-- expression loses key lookup on the module table.
 local LewaTorchCallMeta = {
-    __call = function(_self: typeof(LewaTorch), data: number | {number} | Tensor, shape: {number}?, requires_grad: boolean?, dtype: DType?): Tensor
+    __call = function(_self: typeof(LewaTorch), data: number | {number}, shape: {number}?, requires_grad: boolean?, dtype: DType?): Tensor
         return LewaTorch.new(data, shape, requires_grad, dtype)
     end,
 }
