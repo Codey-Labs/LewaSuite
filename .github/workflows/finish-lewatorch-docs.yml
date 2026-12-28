@@ -1,0 +1,25 @@
+name: finish-lewatorch-docs
+
+on:
+  push:
+    paths:
+      - .github/workflows/finish-lewatorch-docs.yml
+
+permissions:
+  contents: write
+
+jobs:
+  finish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clean task note and remove sync workflows
+        run: |
+          sed -i 's/ broadcast expand + bmm (174gq)/ broadcast expand + bmm/' LewaTorch/docs/API_REFERENCE.md
+          if grep -q '(174gq)' LewaTorch/docs/API_REFERENCE.md; then echo "task note still present"; exit 1; fi
+          git rm .github/workflows/sync-lewatorch-docs.yml .github/workflows/finish-lewatorch-docs.yml
+          git config user.name "Codey-Labs"
+          git config user.email "155098524+Codey-Labs@users.noreply.github.com"
+          git add LewaTorch/docs/API_REFERENCE.md
+          git commit -m "Clean last task note in API reference and remove sync workflows"
+          git push
