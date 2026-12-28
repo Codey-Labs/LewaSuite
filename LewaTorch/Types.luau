@@ -1157,6 +1157,7 @@ export type Tensor = typeof(setmetatable(
 		__eq: (a: Tensor, b: Tensor) -> boolean,
 		__tostring: (a: Tensor) -> string,
 		__len: (a: Tensor) -> number,
+		__call: (a: Tensor) -> Tensor,
 	}
 ))
 

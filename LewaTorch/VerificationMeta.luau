@@ -6,12 +6,13 @@ local function checkBudget(name, len, limit)
     end
 end
 M.checkBudget = checkBudget
--- Tasks 330/331: expected minimum assertion counts per module (re-baselined 2026-12-26 at
--- suite 4595/0: Verification 1029, VerificationExtra 2682, VerificationAPI 800,
--- VerificationFastPaths 62, VerificationMeta 6, VerificationRegistry 14). Raise these
--- when you add pins so the new pins stay protected. A shrinking block fails naming
--- the module and shortfall; a broken residual aggregation fails the sum check.
-M.MODULE_MINIMUMS = { Verification = 1029, VerificationExtra = 2682, VerificationAPI = 800, VerificationFastPaths = 62, VerificationMeta = 6, VerificationRegistry = 14 }
+-- Tasks 330/331: expected minimum assertion counts per module (re-baselined 2026-12-28 at
+-- suite 4683/0: Verification 1029, VerificationExtra 2743, VerificationAPI 827,
+-- VerificationFastPaths 62, VerificationMeta 6, VerificationRegistry 14; task 806 raised
+-- VerificationExtra from 2682). Raise these when you add pins so the new pins stay
+-- protected. A shrinking block fails naming the module and shortfall; a broken residual
+-- aggregation fails the sum check.
+M.MODULE_MINIMUMS = { Verification = 1029, VerificationExtra = 2743, VerificationAPI = 800, VerificationFastPaths = 62, VerificationMeta = 6, VerificationRegistry = 14 }
 function M.CheckModuleCounts(modules, passedAtAggregation, minima)
     minima = minima or M.MODULE_MINIMUMS
     local problems = {}

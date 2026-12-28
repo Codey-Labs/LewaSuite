@@ -80,6 +80,10 @@ local y = x:mul(2):sum()
 y:backward()
 print(y:item()) -- 12
 
+-- The module table is callable: LewaTorch(...) is an alias of LewaTorch.new(...).
+local v = LewaTorch({ 4, 5, 6 }, { 3 })
+local v_copy = v() -- calling a tensor with no arguments makes a copy, like v:clone()
+
 -- A linear layer trained with SGD.
 local model = LewaTorch.Modules.Linear.new(2, 1)
 local optimizer = LewaTorch.NN.Optimizers.SGD(model:parameters(), { lr = 0.05 })

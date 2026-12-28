@@ -737,4 +737,13 @@ LewaTorch.func = require(script.Parent.Func)
 LewaTorch.testing = require(script.Parent.Testing)
 LewaTorch.Extra = Extra
 
-return (LewaTorch :: typeof(LewaTorch) & Types.RootExtraAPI)
+-- Task 806: the module table is callable: LewaTorch(data, shape?, requires_grad?, dtype?)
+-- is an alias for LewaTorch.new. The local result of setmetatable carries the callable type
+-- so the public type keeps both the module fields and RootExtraAPI.
+local LewaTorchCallMeta = {
+    __call = function(_self: typeof(LewaTorch), data: number | {number} | Tensor, shape: {number}?, requires_grad: boolean?, dtype: DType?): Tensor
+        return LewaTorch.new(data, shape, requires_grad, dtype)
+    end,
+}
+local LewaTorchCallable = setmetatable(LewaTorch, LewaTorchCallMeta)
+return (LewaTorchCallable :: typeof(LewaTorchCallable) & Types.RootExtraAPI)

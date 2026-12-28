@@ -795,6 +795,50 @@ function M.Run(kit: { [string]: TypesMod.RuntimeValue }): number
             'sweep pin: Module refuses self-registration cycle', tostring(e4))
     end
 
+    do
+        -- Task 806: the root module table is callable (alias of LewaTorch.new) and a
+        -- tensor is callable with no arguments to make an independent copy (like :clone()).
+        local Root = require(script.Parent)
+        local E = TypesMod.Enums.DType
+        local fromCall = Root({ 1, 2, 3 })
+        check(Root.is_tensor(fromCall) and fromCall.shape[1] == 3 and fromCall:get({ 2 }) == 2,
+            '806: LewaTorch(data) is callable and returns a tensor with the data', tostring(fromCall))
+        check(Root(7):get({ 1 }) == 7, '806: LewaTorch(number) fills a scalar tensor', tostring(Root(7):get({ 1 })))
+        local full = Root({ 1, 2, 3, 4 }, { 2, 2 }, true, E.Float64)
+        check(full.shape[1] == 2 and full.shape[2] == 2 and full.requires_grad == true and full.dtype == E.Float64,
+            '806: LewaTorch(data, shape, requires_grad, dtype) forwards every constructor argument',
+            tostring(full.shape[1]) .. 'x' .. tostring(full.shape[2]) .. '/' .. tostring(full.requires_grad) .. '/' .. tostring(full.dtype))
+        check(Root.tensor == Root.new, '806: LewaTorch.tensor stays the LewaTorch.new alias', '')
+        local src = Root.tensor({ 1, 2, 3, 4 }, { 2, 2 })
+        local copy = src()
+        check(copy ~= src and Root.is_tensor(copy) and copy.shape[1] == 2 and copy.shape[2] == 2
+            and copy.dtype == src.dtype and copy:get({ 1, 1 }) == 1 and copy:get({ 2, 2 }) == 4,
+            '806: calling a tensor returns a new tensor with the same shape, dtype and values', '')
+        copy:set_({ 1, 1 }, 99)
+        check(src:get({ 1, 1 }) == 1, '806: mutating the copy leaves the source unchanged', tostring(src:get({ 1, 1 })))
+        src:set_({ 2, 2 }, 77)
+        check(copy:get({ 2, 2 }) == 4, '806: mutating the source leaves the copy unchanged', tostring(copy:get({ 2, 2 })))
+        local viewSrc = Root.tensor({ 1, 2, 3, 6 }, { 2, 2 })
+        local viewCopy = viewSrc:t()()
+        check(viewCopy.shape[1] == 2 and viewCopy.shape[2] == 2 and viewCopy:is_contiguous()
+            and viewCopy:get({ 1, 2 }) == 3 and viewCopy:get({ 2, 1 }) == 2,
+            '806: calling a transposed view returns a contiguous copy', '')
+        local g = Root.tensor({ 2, 3 }, { 2 }, true)
+        local gc = g()
+        gc:mul(3):sum():backward()
+        local g1, g2 = g.grad and g.grad:get({ 1 }), g.grad and g.grad:get({ 2 })
+        check(gc.requires_grad == true and g1 == 3 and g2 == 3,
+            '806: calling a requires_grad tensor keeps the autograd link', tostring(g1) .. '/' .. tostring(g2))
+        local okArgs, errArgs = pcall(function() return src(1) end)
+        check(not okArgs and string.find(tostring(errArgs), 'takes no arguments', 1, true) ~= nil,
+            '806: calling a tensor with arguments raises a clear error', tostring(errArgs))
+        local dead = Root.tensor({ 1 })
+        dead:destroy()
+        local okDead, errDead = pcall(function() return dead() end)
+        check(not okDead and string.find(tostring(errDead), 'destroyed', 1, true) ~= nil,
+            '806: calling a destroyed tensor raises a clear error', tostring(errDead))
+    end
+
     checkSourceBudget(#script.Source)
     return count
 end

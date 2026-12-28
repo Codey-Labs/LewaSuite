@@ -54,6 +54,7 @@ LewaTorch.new(
 ): Tensor
 
 LewaTorch.tensor(...)  -- alias of LewaTorch.new, same signature
+LewaTorch(...)         -- alias of LewaTorch.new, same signature (the module table has __call)
 
 LewaTorch.zeros(
     shape: {number},
@@ -298,6 +299,7 @@ a ^ b      -- __pow: (a: Tensor, b: number) -> Tensor
 a == b     -- __eq: (a: Tensor, b: Tensor) -> boolean
 #a         -- __len: (a: Tensor) -> number        (numel)
 tostring(a)-- __tostring: (a: Tensor) -> string
+a()        -- __call: (a: Tensor) -> Tensor        (same as a:clone(); takes no arguments)
 ```
 
 ### 2.2 Methods (152)
@@ -473,7 +475,7 @@ Method notes:
 - `backward(opts?, legacyCachePath?)`: `opts` is a gradient `Tensor` or `{ grad: Tensor?, useCache: boolean?, retainGraph: boolean?, createGraph: boolean? }`.
 - `retain_grad` and `requires_grad_` return `self`.
 - `elementSize` and `getByteSize` return the per-element byte size. `logical_bytes` returns `numel * elementSize`. `nbytes`, `byteCount`, `getByteCount`, `byteSize`, and `numBytes` return the total allocated storage bytes (for a view this is the whole shared buffer). `elemOffset` returns the offset in elements from the start of the storage.
-- `clone` copies data. `detach` shares data and removes the autograd history.
+- `clone` copies data. `detach` shares data and removes the autograd history. `t()` with no arguments makes the same independent copy as `t:clone()`.
 - `destroy` releases the tensor's storage reference.
 
 

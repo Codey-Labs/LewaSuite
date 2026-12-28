@@ -889,6 +889,17 @@ TensorMeta.__len = function(self: Types.Tensor): number
     return rawget(self, "numel")
 end
 
+-- Task 806: calling a tensor with no arguments makes an independent copy, like :clone().
+TensorMeta.__call = function(self: Types.Tensor, ...: Types.RuntimeValue): Tensor
+    if select("#", ...) > 0 then
+        error("Tensor: calling a tensor makes a copy and takes no arguments", 2)
+    end
+    if self._destroyed then
+        error("Tensor: cannot copy a destroyed tensor", 2)
+    end
+    return self:clone()
+end
+
 --////////////////////////////////////////////////////////////////////
 -- TENSOR METAMETHODS
 --////////////////////////////////////////////////////////////////////
