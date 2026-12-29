@@ -1,4 +1,4 @@
-gitRepoUrl = "https://github.com/Codey-Labs/LewaSuite"
+gitRepoUrl = "https://github.com/NoL-Coder/LewaSuite"
 gitSourceBranch = "main"
 title = "LewaSuite"
 
@@ -39,9 +39,9 @@ title = "Typed API"
 description = "Every module uses strict Luau types. The API section is built from source comments with Moonwave."
 
 [docusaurus]
-organizationName = "Codey-Labs"
+organizationName = "NoL-Coder"
 projectName = "LewaSuite"
 title = "LewaSuite"
-url = "https://codey-labs.github.io"
+url = "https://nol-coder.github.io"
 baseUrl = "/LewaSuite/"
 tagline = "Heavy-duty Luau utility modules with many uses"

@@ -15,7 +15,7 @@ LewaSuite is a collection of Luau utility modules for Roblox. It has three syste
 
 ## Installation
 
-Get LewaSuite from the [GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download the files you need.
+Get LewaSuite from the [GitHub repository](https://github.com/NoL-Coder/LewaSuite). Open the [Releases page](https://github.com/NoL-Coder/LewaSuite/releases) and download the files you need.
 
 | Module | Release file |
 | --- | --- |
