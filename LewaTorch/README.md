@@ -39,7 +39,7 @@ Documentation:
 
 ## Installation
 
-Get LewaTorch from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaTorch.rbxm`.
+Get LewaTorch from the [LewaSuite GitHub repository](https://github.com/NoL-Coder/LewaSuite). Open the [Releases page](https://github.com/NoL-Coder/LewaSuite/releases) and download `LewaTorch.rbxm`.
 
 Roblox Studio imports `LewaTorch.rbxm` with **Insert from File...**.
 

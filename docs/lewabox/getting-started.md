@@ -10,7 +10,7 @@ The public API is the [Sandbox](/api/Sandbox) class. Create a sandbox with `Lewa
 
 ## Installation
 
-Get LewaBox from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaBox.rbxm`.
+Get LewaBox from the [LewaSuite GitHub repository](https://github.com/NoL-Coder/LewaSuite). Open the [Releases page](https://github.com/NoL-Coder/LewaSuite/releases) and download `LewaBox.rbxm`.
 
 Roblox Studio imports `LewaBox.rbxm` with **Insert from File...**.
 
