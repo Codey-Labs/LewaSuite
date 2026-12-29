@@ -39,23 +39,11 @@ Documentation:
 
 ## Installation
 
-LewaTorch is a tree of ModuleScripts. Build the same tree in Studio at `Workspace.LewaTorch`:
+Get LewaTorch from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaTorch.rbxm`.
 
-1. Create a ModuleScript named `LewaTorch` at `Workspace.LewaTorch` and put
-   `LewaTorch.luau` in its `Source`.
-2. Add `init.luau` under it as a child ModuleScript named `init`.
-3. Add the rest of the tree under the root with this rule:
-   - A file `Name.luau` becomes a ModuleScript named `Name`.
-   - A folder becomes a Folder, unless a file with the same name sits beside it
-     (`Flux.luau` with `Flux/`, `Utils.luau` with `Utils/`, and inside `Utils/`:
-     `Debug.luau` with `Debug/`, `Memory.luau` with `Memory/`, `Parallel.luau` with
-     `Parallel/`). In that case the folder's contents are children of that ModuleScript,
-     not a separate Folder.
+In Roblox Studio, right-click `Workspace`, click **Insert from File...**, and select `LewaTorch.rbxm`. Make sure the imported root is at `Workspace.LewaTorch`.
 
-   For example, `Core/Tensor/Tensor.luau` is the ModuleScript
-   `Workspace.LewaTorch.Core.Tensor.Tensor`, and `Flux/Promise.luau` is the child
-   `Promise` of the `Flux` ModuleScript.
-4. Require the root:
+Then require the root:
 
 ```lua
 local LewaTorch = require(workspace.LewaTorch)
@@ -63,7 +51,7 @@ local LewaTorch = require(workspace.LewaTorch)
 
 Modules find each other with `script.Parent` and `script.init`, so keep the names and
 nesting exact. Keep the tree at `Workspace.LewaTorch`: the examples assume that path, and
-a few legacy modules (`Graphs/*`, `Kernel/*`, `Serialization/Version.luau`) require
+a few older modules (`Graphs/*`, `Kernel/*`, `Serialization/Version.luau`) require
 `game.Workspace.LewaTorch` directly.
 
 ## Quick start

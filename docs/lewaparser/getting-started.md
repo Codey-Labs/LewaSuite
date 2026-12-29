@@ -8,18 +8,16 @@ LewaParser parses Luau source into a tree with node locations, scopes, and varia
 
 ## Installation
 
-LewaParser does not have a Wally package yet. Add the module tree to your Roblox project:
+Get LewaParser from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaParser.rbxm`.
 
-1. Copy `LewaParser/src` into `ReplicatedStorage`.
-2. Name the root module `LewaParser`. `init.luau` is the root `ModuleScript`. The other files and folders are its children.
-3. Require it:
+In Roblox Studio, right-click `ReplicatedStorage`, click **Insert from File...**, and select `LewaParser.rbxm`. Keep its name as `LewaParser`.
+
+Then require it:
 
 ```lua
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local LewaParser = require(ReplicatedStorage.LewaParser)
 ```
-
-With Rojo, sync the `LewaParser/src` directory as a module tree named `LewaParser`.
 
 ## Module exports
 

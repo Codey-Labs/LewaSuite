@@ -128,7 +128,7 @@ See [Documents](./documents.md#parse-options) for descriptions and defaults.
 
 ## Shared types
 
-The shared types are in `LewaParser/src/Types.luau`. That module exists for type names and returns an empty runtime table.
+The shared types are in the `Types` module. If you install LewaParser in `ReplicatedStorage`, the path is `ReplicatedStorage.LewaParser.Types`. That module exists for type names and returns an empty runtime table.
 
 ### Position and Location
 
