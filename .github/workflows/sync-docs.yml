@@ -21,11 +21,16 @@ jobs:
         run: |
           rm -rf /tmp/sync-docs
           mkdir -p /tmp/sync-docs
-          tar -xzf /tmp/sync-docs.tgz -C /tmp/sync-docs
+          tar -xzf /tmp/sync-docs.tgz -C /tmp/sync-docs 2>/dev/null
           src=/tmp/sync-docs/sync-docs
           test -f "$src/moonwave.toml"
-          test "$(find "$src/docs" -name '*.md' | wc -l)" -eq 58
-          test ! -e "$src/.github/workflows/docs.yml"
+          count=$(find "$src/docs" -name '*.md' | wc -l | tr -d '[:space:]')
+          echo "Docs files: $count"
+          test "$count" -eq 58
+          if [ -e "$src/.github/workflows/docs.yml" ]; then
+            echo "Unexpected workflow file in bundle"
+            exit 1
+          fi
           echo "Source files:"
           find "$src" -type f | wc -l
       - name: Apply docs source
