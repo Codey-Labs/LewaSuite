@@ -8,7 +8,7 @@ LewaParser parses Luau source into a tree with node locations, scopes, and varia
 
 ## Installation
 
-Get LewaParser from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaParser.rbxm`.
+Get LewaParser from the [LewaSuite GitHub repository](https://github.com/NoL-Coder/LewaSuite). Open the [Releases page](https://github.com/NoL-Coder/LewaSuite/releases) and download `LewaParser.rbxm`.
 
 Roblox Studio imports `LewaParser.rbxm` with **Insert from File...**.
 
