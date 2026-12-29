@@ -70,6 +70,24 @@ end
 
 -- Module table ---------------------------------------------------------------
 
+--[=[
+	The LewaParser module. Use `LewaParser.Parse` for one-shot parsing, or
+	`LewaParser.new` to keep one options table for many calls.
+
+	```lua
+	local doc = LewaParser.Parse([[
+		local x = 1
+		return x
+	]])
+
+	print(doc.ok) -- true
+	print(doc:Unparse())
+	-- local x = 1
+	-- return x
+	```
+
+	@class LewaParser
+]=]
 local LewaParser = {
 	Version = "1.0.0",
 	Enums = Enums,
@@ -78,17 +96,115 @@ local LewaParser = {
 	Rules = Rules,
 }
 
+--[=[
+	Creates a reusable parser with default options. The parser object has an
+	`options` field, a `:Parse(source, options?)` method, and an
+	`:Unparse(node?, indentString?)` method. Per-call options override the
+	parser defaults.
+
+	```lua
+	local parser = LewaParser.new({ indent = "  " })
+	local doc = parser:Parse([[
+		do
+		local x = 1
+		end
+	]])
+
+	print(parser:Unparse(doc.root))
+	-- do
+	--   local x = 1
+	-- end
+
+	print(parser:Parse("return 1").ok) -- true
+	```
+
+	@param options Types.Options? -- Default options for every parse and unparse call.
+	@return Parser -- A parser object with `options`, `:Parse` and `:Unparse`.
+	@within LewaParser
+]=]
 function LewaParser.new(options: Types.Options?): Parser
 	return Exposed.new(options)
 end
 
--- One-shot parse: returns a Doc.
+--[=[
+	Parses one source string and returns a [Doc]. Bad syntax does not throw:
+	the Doc has `ok = false` and fills `errors`.
+
+	```lua
+	local doc = LewaParser.Parse([[
+		local count = 1
+		print(count)
+	]])
+
+	print(doc.ok, #doc.errors) -- true 0
+	local bad = LewaParser.Parse("local = 1")
+	print(bad.ok, #bad.errors > 0) -- false true
+	```
+
+	@param source string -- Luau source text to parse.
+	@param options Types.Options? -- Parse options such as `rules`, `packs`, `indent` and `builtin`.
+	@return Doc -- The parsed document.
+	@within LewaParser
+]=]
 function LewaParser.Parse(source: string, options: Types.Options?): Doc.Doc
 	return Doc.new(source, options)
 end
 
--- Turns a syntax tree or node back into Luau source.
+--[=[
+	Turns a syntax tree or node back into Luau source text. With `node = nil`,
+	it returns an empty string. Comments and original whitespace are not kept.
+	See [Unparser].
+
+	```lua
+	local doc = LewaParser.Parse("local x = 1 + 2")
+	print(LewaParser.Unparse(doc.root)) -- local x = 1 + 2
+	print(LewaParser.Unparse(nil) == "") -- true
+	```
+
+	@param node Types.Node? -- Node or root block to unparse, or `nil` for an empty string.
+	@param indentString string? -- Indent string for nested blocks. Default is four spaces.
+	@return string -- Luau source text.
+	@within LewaParser
+]=]
 function LewaParser.Unparse(node: Types.Node?, indentString: string?): string
+
+--[=[
+	The module version string (`"1.0.0"`).
+	@prop Version string
+	@within LewaParser
+	@readonly
+]=]
+
+--[=[
+	All symbol enums, such as `Statements`, `Expressions`, `Types`, `Severity`
+	and `Confidence`. Compare enum values with `==`.
+	@prop Enums Types.EnumsTable
+	@within LewaParser
+	@readonly
+]=]
+
+--[=[
+	Edit constructors: `replace`, `remove`, `insertBefore`, `insertAfter`,
+	`range` and `format`.
+	@prop Edits Types.EditsModule
+	@within LewaParser
+	@readonly
+]=]
+
+--[=[
+	The multi-file project layer. Create one with
+	`LewaParser.Project.new(files, options?)`.
+	@prop Project Types.ProjectModule
+	@within LewaParser
+	@readonly
+]=]
+
+--[=[
+	The rule backend: define, pack, pattern, resolve, run, edits and fix.
+	@prop Rules Types.RulesModule
+	@within LewaParser
+	@readonly
+]=]
 	return Unparser.unparse(node, indentString)
 end
 

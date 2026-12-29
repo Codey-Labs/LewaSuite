@@ -14,6 +14,67 @@
 --// SETUP
 --=====================
 
+--[=[
+	The core sandboxing class. It runs Luau code with a controlled environment,
+	value poisoning, blacklisting, whitelisting, redirections, restrictions,
+	module management, limits, tracking and lifecycle signals. Create one with
+	`LewaBox.New(options?)`.
+
+	```lua
+	local Sandbox = LewaBox.New({ tag = "demo", timeoutSeconds = 1 })
+
+	local ok, value = Sandbox:PcallString("return 21 * 2")
+	print(ok, value) -- true 42
+
+	Sandbox:Terminate("done")
+	```
+
+	@class Sandbox
+	@__index PublicMethods
+]=]
+
+--[=[
+	The termination state. `false` while the sandbox is active. After termination it holds the reason as a string or boolean. It is `true` when no reason was given.
+	@prop Terminated boolean | string
+	@within Sandbox
+	@readonly
+]=]
+
+--[=[
+	True when the sandbox is terminated.
+	@prop IsTerminated boolean
+	@within Sandbox
+	@readonly
+]=]
+
+--[=[
+	Fires when the sandbox terminates, with the reason passed to `Terminate`.
+	@prop OnTerminate Signal
+	@within Sandbox
+	@readonly
+]=]
+
+--[=[
+	Fires when `Unterminate` clears the terminated state.
+	@prop OnUnterminate Signal
+	@within Sandbox
+	@readonly
+]=]
+
+--[=[
+	Fires when a pcall-style or async run catches an error, with the error message. It does not fire for errors raised by raw `ExecuteString` or `ExecuteFunction`.
+	@prop OnError Signal
+	@within Sandbox
+	@readonly
+]=]
+
+--[=[
+	Fires at the start of each top-level run. The listener gets the code string from `ExecuteString`, or `nil` for function-based and pcall runs.
+	@prop OnExecute Signal
+	@within Sandbox
+	@readonly
+]=]
+
 local PublicMethods, PrivateMethods = {}, {}
 local PublicAPI, PrivateAPI = { __index = PublicMethods }, { __index = PrivateMethods }
 
@@ -788,37 +849,106 @@ end
 --// PUBLIC METHODS
 --=====================
 
+--[=[
+	Returns true when a global name is blocked by `BlacklistGlobal` or by the default restrictions.
+
+	@param name string -- Global name to check.
+	@return boolean -- True when the name is blocked.
+	@within Sandbox
+]=]
 function PublicMethods:IsGlobalBlacklisted(name: string): boolean
 	local priv = Private[self]
 	return priv._globalBlacklist[name] == true
 end
 
+--[=[
+	Returns the unique id for this sandbox. The id is generated when the sandbox is created and does not change.
+
+	@return string -- Unique sandbox id with the form `LewaBox-<time>-<number>`.
+	@within Sandbox
+]=]
 function PublicMethods:GetId(): string
 	local priv = Private[self]
 	return priv._id
 end
 
+--[=[
+	Sets the sandbox tag name. The tag appears in `GetStats()`. `Clone()` builds the clone tag from this tag with a `_clone` suffix.
+
+	@param name string -- New tag name.
+	@within Sandbox
+]=]
 function PublicMethods:Tag(name: string): ()
 	local priv = Private[self]
 	priv._tag = name
 end
 
+--[=[
+	Returns the sandbox tag name, or `nil` when no tag is set.
+
+	@return string? -- The tag name, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetTag(): string?
 	local priv = Private[self]
 	return priv._tag
 end
 
+--[=[
+	Stores the verbose flag on the sandbox. The current implementation keeps the flag for future use and does not add it to `GetStats()`.
+
+	@param state boolean -- Turn verbose messages on (`true`) or off (`false`).
+	@within Sandbox
+]=]
 function PublicMethods:SetVerbose(state: boolean): ()
 	local priv = Private[self]
 	priv._verbose = state
 end
 
 -- Execution
+--[=[
+	Loads a host function into the sandbox and returns a wrapped function. The wrapper sets the sandbox environment and filters values that cross the boundary. It does not call the function.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local function add(a, b)
+		return a + b
+	end
+
+	local wrapped = Sandbox:LoadFunction(add)
+	print(wrapped(2, 3)) -- 5
+	```
+
+	@param fn function -- Host function to wrap.
+	@return (...any) -> ...any -- Wrapped function that runs with the sandbox environment.
+	@within Sandbox
+]=]
 function PublicMethods:LoadFunction(fn: (...any) -> ...any): (...any)
 	local priv = Private[self]
 	return self:Export(priv.BaseEnvironment:Apply(fn))
 end
 
+--[=[
+	Compiles a code string and returns a callable function. Use this when the same code runs many times with different arguments. Source pattern checks from `AddRestrictMatch` run before compile. Compile errors raise an error.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local fn = Sandbox:LoadString([[
+		local a, b = ...
+		return a * b
+	]])
+
+	print(fn(2, 3)) -- 6
+	print(fn(4, 5)) -- 20
+	```
+
+	@param code string -- Luau source text to compile.
+	@param env Types.env? -- Optional per-run environment. It replaces the sandbox globals for this function.
+	@return (...any) -> ...any -- Wrapped function that runs the code in the sandbox.
+	@within Sandbox
+]=]
 function PublicMethods:LoadString(code: string, env: Types.env?): ((...any) -> ...any)
 	local priv = Private[self]
 	assert(type(code) == "string", "LewaBox: LoadString expects a string")
@@ -883,6 +1013,22 @@ function PublicMethods:LoadString(code: string, env: Types.env?): ((...any) -> .
 	return wrapped
 end
 
+--[=[
+	Compiles a code string and returns a function that catches runtime errors. The compile step runs now, so a syntax error still raises from this method. Runtime errors return `(false, err)`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local safe = Sandbox:LoadStringPcall("error('runtime failure')")
+	local ok, err = safe()
+	print(ok, err) -- false ...runtime failure
+	```
+
+	@param code string -- Luau source text to compile.
+	@param env Types.env? -- Optional per-run environment. It replaces the sandbox globals for this function.
+	@return (...any) -> ...any -- Callable function that returns `(ok, ...)`.
+	@within Sandbox
+]=]
 function PublicMethods:LoadStringPcall(code: string, env: Types.env?): (...any)
 	local wrapped = self:LoadString(code, env)
 
@@ -899,6 +1045,24 @@ function PublicMethods:LoadStringPcall(code: string, env: Types.env?): (...any)
 	return pcalledFunc
 end
 
+--[=[
+	Loads a host function into the sandbox and returns a function that catches runtime errors with `(ok, ...)`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local safe = Sandbox:LoadFunctionPcall(function()
+		error("bad function")
+	end)
+
+	local ok, err = safe()
+	print(ok, err) -- false ...bad function
+	```
+
+	@param fn function -- Host function to wrap.
+	@return (...any) -> ...any -- Callable function that returns `(ok, ...)`.
+	@within Sandbox
+]=]
 function PublicMethods:LoadFunctionPcall(fn: (...any) -> ...any): (...any)
 	local wrapped = self:LoadFunction(fn)
 
@@ -915,6 +1079,24 @@ function PublicMethods:LoadFunctionPcall(fn: (...any) -> ...any): (...any)
 	return pcalledFunc
 end
 
+--[=[
+	Runs a function with the sandbox environment and the given arguments. Errors raise. `OnExecute` fires with `nil` at the start of the run.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local sum = Sandbox:ExecuteFunction(function(a, b)
+		return a + b
+	end, 20, 22)
+
+	print(sum) -- 42
+	```
+
+	@param fn function -- Function to run.
+	@param ... any -- Arguments passed to the function.
+	@return ...any -- Values returned by the function.
+	@within Sandbox
+]=]
 function PublicMethods:ExecuteFunction(fn: (...any) -> ...any, ...: any): ...any
 	local priv = Private[self]
 	local start = os.clock()
@@ -941,6 +1123,26 @@ function PublicMethods:ExecuteFunction(fn: (...any) -> ...any, ...: any): ...any
 	return _unpack(results, 1, results.n)
 end
 
+--[=[
+	Compiles and runs a code string with the sandbox environment and the given arguments. Errors raise. `OnExecute` fires with the code string. Source pattern checks run before compile.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local sum = Sandbox:ExecuteString([[
+		local a, b = ...
+		return a + b
+	]], nil, 20, 22)
+
+	print(sum) -- 42
+	```
+
+	@param code string -- Luau source text to run.
+	@param env Types.env? -- Optional per-run environment. It replaces the sandbox globals for this run.
+	@param ... any -- Arguments passed to the chunk as `...`.
+	@return ...any -- Values returned by the code.
+	@within Sandbox
+]=]
 function PublicMethods:ExecuteString(code: string, env: Types.env?, ...: any): ...any
 	local priv = Private[self]
 	local start = os.clock()
@@ -984,6 +1186,25 @@ function PublicMethods:ExecuteString(code: string, env: Types.env?, ...: any): .
 	return _unpack(execResults, 1, execResults.n)
 end
 
+--[=[
+	Runs a function with the sandbox environment and returns `(ok, ...)`. On failure it returns `false` and the error message, increments the error count, and fires `OnError`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local ok, result = Sandbox:PcallFunction(function(a, b)
+		return a .. "-" .. b
+	end, "left", "right")
+
+	print(ok, result) -- true left-right
+	```
+
+	@param fn function -- Function to run.
+	@param ... any -- Arguments passed to the function.
+	@return boolean -- True when the function completed without an error.
+	@return ...any -- Return values, or the error message when `ok` is false.
+	@within Sandbox
+]=]
 function PublicMethods:PcallFunction(fn: (...any) -> ...any, ...: any): (boolean, ...any)
 	local priv = Private[self]
 	local ok, results = pcall(function(...)
@@ -1001,6 +1222,26 @@ function PublicMethods:PcallFunction(fn: (...any) -> ...any, ...: any): (boolean
 	return true, _unpack(packed, 1, packed.n or #packed)
 end
 
+--[=[
+	Compiles and runs a code string and returns `(ok, ...)`. On failure it returns `false` and the error message, increments the error count, and fires `OnError`. Source pattern checks run before compile; a match returns `(false, err)` without compiling.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local ok, result = Sandbox:PcallString("return 10 / 2")
+	print(ok, result) -- true 5
+
+	local ok2, err = Sandbox:PcallString("error('something broke')")
+	print(ok2, err) -- false ...something broke
+	```
+
+	@param code string -- Luau source text to run.
+	@param env Types.env? -- Optional per-run environment. It replaces the sandbox globals for this run.
+	@param ... any -- Arguments passed to the chunk as `...`.
+	@return boolean -- True when the code completed without an error.
+	@return ...any -- Return values, or the error message when `ok` is false.
+	@within Sandbox
+]=]
 function PublicMethods:PcallString(code: string, env: Types.env?, ...: any): (boolean, ...any)
 	local priv = Private[self]
 
@@ -1044,16 +1285,44 @@ function PublicMethods:PcallString(code: string, env: Types.env?, ...: any): (bo
 	return true, _unpack(packed, 1, packed.n or #packed)
 end
 
+--[=[
+	Returns the extra values that the custom executor returned after the loaded function. Returns `nil` when no executor is set or the executor did not return extra values.
+
+	@return { any }? -- Packed executor results, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetExecutorExtras(): { any }?
 	local priv = Private[self]
 	return priv._executorResults
 end
 
+--[=[
+	Clears the extra values stored from the last custom executor call.
+	@within Sandbox
+]=]
 function PublicMethods:ClearExecutorExtras(): ()
 	local priv = Private[self]
 	priv._executorResults = nil
 end
 
+--[=[
+	Runs a function in an async task and returns an Oath that resolves with the results. On failure the Oath rejects with the error message, the error count increases, and `OnError` fires.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local oath = Sandbox:ExecuteFunctionAsync(function(a, b)
+		return a + b
+	end, 20, 22)
+
+	print(oath:expect()) -- 42
+	```
+
+	@param fn function -- Function to run.
+	@param ... any -- Arguments passed to the function.
+	@return Oath<any> -- Oath that resolves with the function results or rejects with the error message.
+	@within Sandbox
+]=]
 function PublicMethods:ExecuteFunctionAsync(fn: (...any) -> ...any, ...: any): Oath<any>
 	local priv = Private[self]
 	local args = _pack(...)
@@ -1073,6 +1342,26 @@ function PublicMethods:ExecuteFunctionAsync(fn: (...any) -> ...any, ...: any): O
 	end) :: Oath<any>
 end
 
+--[=[
+	Compiles a code string, runs it in an async task, and returns an Oath that resolves with the results. Use `:expect()` or `:await()` to get the results. On failure the Oath rejects with the error message and `OnError` fires.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local oath = Sandbox:ExecuteStringAsync([[
+		task.wait(0.1)
+		return "finished"
+	]])
+
+	print(oath:expect()) -- finished
+	```
+
+	@param code string -- Luau source text to run.
+	@param env Types.env? -- Optional per-run environment. It replaces the sandbox globals for this run.
+	@param ... any -- Arguments passed to the chunk as `...`.
+	@return Oath<any> -- Oath that resolves with the code results or rejects with the error message.
+	@within Sandbox
+]=]
 function PublicMethods:ExecuteStringAsync(code: string, env: Types.env?, ...: any): Oath<any>
 	local priv = Private[self]
 	local customEnv = env
@@ -1121,6 +1410,24 @@ function PublicMethods:ExecuteStringAsync(code: string, env: Types.env?, ...: an
 	end) :: Oath<any>
 end
 
+--[=[
+	Compiles a code string and runs it in an async task. The Oath resolves with the results and rejects with the error message. It does not resolve to `(false, err)`. Source pattern checks run first; a match returns a rejected Oath and fires `OnError`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	local oath = Sandbox:PcallStringAsync("error('async failed')")
+	local ok, err = oath:await()
+
+	print(ok, err) -- false ...async failed
+	```
+
+	@param code string -- Luau source text to run.
+	@param env Types.env? -- Optional per-run environment. It replaces the sandbox globals for this run.
+	@param ... any -- Arguments passed to the chunk as `...`.
+	@return Oath<any> -- Oath that resolves with the code results or rejects with the error message.
+	@within Sandbox
+]=]
 function PublicMethods:PcallStringAsync(code: string, env: Types.env?, ...: any): Oath<any>
 	local priv = Private[self]
 
@@ -1179,43 +1486,144 @@ function PublicMethods:PcallStringAsync(code: string, env: Types.env?, ...: any)
 end
 
 -- Executor
+--[=[
+	Sets a custom code executor. LewaBox calls the executor as `fn(code, env?)` and expects a function back, or `nil` and an error message. LewaBox adds limit checks to the code before it calls the executor.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	Sandbox:SetExecutor(function(code)
+		return loadstring(code)
+	end)
+
+	local ok, value = Sandbox:PcallString("return 6 * 7")
+	print(ok, value) -- true 42
+
+	Sandbox:ClearExecutor()
+	```
+
+	@param fn Types.ExecutorFn -- Loader function with the form `(code, env?) -> function | nil, string`.
+	@within Sandbox
+]=]
 function PublicMethods:SetExecutor(fn: Types.ExecutorFn): ()
 	assert(type(fn) == "function", "LewaBox: SetExecutor expects a function")
 	local priv = Private[self]
 	priv._executor = fn
 end
 
+--[=[
+	Removes the custom executor. New code loads through `loadstring` again.
+
+	```lua
+	Sandbox:SetExecutor(loadstring)
+	Sandbox:ClearExecutor()
+	print(Sandbox:GetExecutor()) -- nil
+	```
+	@within Sandbox
+]=]
 function PublicMethods:ClearExecutor(): ()
 	local priv = Private[self]
 	priv._executor = nil
 end
 
+--[=[
+	Returns the active custom executor, or `nil` when no executor is set.
+
+	@return Types.ExecutorFn? -- The custom executor, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetExecutor(): Types.ExecutorFn?
 	local priv = Private[self]
 	return priv._executor
 end
 
 -- Environment / Globals
+--[=[
+	Adds or replaces one global in the sandbox environment. Sandbox code sees it on the next run. The value passes through the sandbox import and filter rules.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	Sandbox:SetGlobal("answer", 42)
+	print(Sandbox:GetGlobal("answer")) -- 42
+	```
+
+	@param name string -- Global name.
+	@param value any -- Value to store.
+	@within Sandbox
+]=]
 function PublicMethods:SetGlobal(name: string, value: any): ()
 	local priv = Private[self]
 	priv.BaseEnvironment:SetGlobal(name, sanitizeGlobalValue(priv, name, value))
 end
 
+--[=[
+	Reads one global from the sandbox environment through the sandbox filter. Returns `nil` when the name is absent or blocked.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:SetGlobal("version", 2)
+	print(Sandbox:GetGlobal("version")) -- 2
+	```
+
+	@param name string -- Global name.
+	@return any -- The global value, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetGlobal(name: string): any
 	local priv = Private[self]
 	return priv.BaseEnvironment:GetGlobal(name)
 end
 
+--[=[
+	Removes one global from the sandbox environment. Removing a name that does not exist does nothing.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:SetGlobal("answer", 42)
+	Sandbox:RemoveGlobal("answer")
+	print(Sandbox:GetGlobal("answer")) -- nil
+	```
+
+	@param name string -- Global name to remove.
+	@within Sandbox
+]=]
 function PublicMethods:RemoveGlobal(name: string): ()
 	local priv = Private[self]
 	priv.BaseEnvironment:RemoveGlobal(name)
 end
 
+--[=[
+	Returns a frozen copy of all globals in the sandbox environment.
+
+	```lua
+	local Sandbox = LewaBox.New({ env = {} })
+	Sandbox:SetGlobal("answer", 42)
+
+	local globals = Sandbox:GetGlobals()
+	print(globals.answer) -- 42
+	```
+
+	@return { [string]: any } -- Frozen table of globals.
+	@within Sandbox
+]=]
 function PublicMethods:GetGlobals(): { [string]: any }
 	local priv = Private[self]
 	return priv.BaseEnvironment:GetAllGlobals()
 end
 
+--[=[
+	Copies each entry of a table into the sandbox environment. Existing names are replaced.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:MergeEnv({ a = 1, b = 2 })
+	print(Sandbox:GetGlobal("a"), Sandbox:GetGlobal("b")) -- 1 2
+	```
+
+	@param tbl { [string]: any } -- Table of globals to add.
+	@within Sandbox
+]=]
 function PublicMethods:MergeEnv(tbl: { [string]: any }): ()
 	local priv = Private[self]
 	for k, v in pairs(tbl) do
@@ -1223,34 +1631,110 @@ function PublicMethods:MergeEnv(tbl: { [string]: any }): ()
 	end
 end
 
+--[=[
+	Turns read-only global mode on or off. In read-only mode, sandbox code cannot write any global, new or existing. Host code can still use `SetGlobal` and `MergeEnv`.
+
+	```lua
+	local Sandbox = LewaBox.New({ readonlyGlobals = true })
+
+	local ok, err = Sandbox:PcallString("answer = 42")
+	print(ok, err) -- false ...read-only environment
+	```
+
+	@param state boolean -- Block global writes from sandbox code when `true`.
+	@within Sandbox
+]=]
 function PublicMethods:SetReadonlyGlobals(state: boolean): ()
 	local priv = Private[self]
 	priv.BaseEnvironment:SetReadonly(state)
 	priv._readonlyGlobals = state
 end
 
+--[=[
+	Returns the environment table that sandbox code reads globals from. Use `SetGlobal` and `MergeEnv` for normal changes.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	local env = Sandbox:GetEnv()
+	print(type(env)) -- table
+	```
+
+	@return { [string]: any } -- The sandbox environment table.
+	@within Sandbox
+]=]
 function PublicMethods:GetEnv(): { [string]: any }
 	local priv = Private[self]
 	return priv.BaseEnvironment.subenv
 end
 
+--[=[
+	Replaces the sandbox environment with a shallow copy. Later changes to the original table no longer affect the sandbox.
+
+	```lua
+	local source = { value = 1 }
+	local Sandbox = LewaBox.New({ env = source })
+
+	Sandbox:IsolateEnv()
+	source.value = 2
+
+	local ok, value = Sandbox:PcallString("return value")
+	print(ok, value) -- true 1
+	```
+	@within Sandbox
+]=]
 function PublicMethods:IsolateEnv(): ()
 	local priv = Private[self]
 	priv.BaseEnvironment:Isolate()
 end
 
 -- Filter mode
+--[=[
+	Sets the filter mode. `Blacklist` allows values unless a filter blocks them. `Whitelist` blocks values unless a filter allows them.
+
+	```lua
+	local Enums = LewaBox.Enums
+	local Sandbox = LewaBox.New()
+
+	Sandbox:SetMode(Enums.FilterMode.Whitelist)
+	print(Sandbox:GetMode() == Enums.FilterMode.Whitelist) -- true
+	```
+
+	@param mode Types.FilterMode -- `Enums.FilterMode.Blacklist` or `Enums.FilterMode.Whitelist`.
+	@within Sandbox
+]=]
 function PublicMethods:SetMode(mode: Types.FilterMode): ()
 	local priv = Private[self]
 	priv._filterMode = mode
 end
 
+--[=[
+	Returns the active filter mode.
+
+	@return Types.FilterMode -- The active `Enums.FilterMode` value.
+	@within Sandbox
+]=]
 function PublicMethods:GetMode(): Types.FilterMode
 	local priv = Private[self]
 	return priv._filterMode
 end
 
 -- Blacklist / Whitelist
+--[=[
+	Blocks one table, function, userdata, or Instance. Sandbox code that reads the value gets `nil`. Primitive values cannot be blacklisted directly; use `BlacklistPrimitive` or `BlacklistType`.
+
+	```lua
+	local secret = { key = "hidden" }
+	local Sandbox = LewaBox.New()
+	Sandbox:SetGlobal("secret", secret)
+	Sandbox:Blacklist(secret)
+
+	local ok, value = Sandbox:PcallString("return secret")
+	print(ok, value) -- true nil
+	```
+
+	@param value any -- Non-primitive value to block.
+	@within Sandbox
+]=]
 function PublicMethods:Blacklist(value: any): ()
 	local priv = Private[self]
 	value = _realOf(priv._poisonMap, value)
@@ -1260,12 +1744,51 @@ function PublicMethods:Blacklist(value: any): ()
 	priv._blacklist[value] = true
 end
 
+--[=[
+	Allows one value in whitelist mode. You can also pass a primitive type name such as `"number"`.
+
+	```lua
+	local Enums = LewaBox.Enums
+	local safe = { answer = 42 }
+	local Sandbox = LewaBox.New({
+		env = {},
+		filterMode = Enums.FilterMode.Whitelist,
+	})
+
+	Sandbox:Whitelist("number")
+	Sandbox:Whitelist(safe)
+	Sandbox:SetGlobal("safe", safe)
+
+	local ok, result = Sandbox:PcallString("return safe.answer")
+	print(ok, result) -- true 42
+	```
+
+	@param value any -- Value or primitive type name to allow.
+	@within Sandbox
+]=]
 function PublicMethods:Whitelist(value: any): ()
 	local priv = Private[self]
 	value = _realOf(priv._poisonMap, value)
 	priv._blacklist[value] = false
 end
 
+--[=[
+	Adds a value that broad filters must not block. Use it with a class, type, or tree filter.
+
+	```lua
+	local part = Instance.new("Part")
+	local Sandbox = LewaBox.New({ env = { Part = part } })
+
+	Sandbox:BlacklistClass("BasePart")
+	Sandbox:Except(part)
+
+	local ok, result = Sandbox:PcallString("return Part.ClassName")
+	print(ok, result) -- true Part
+	```
+
+	@param value any -- Value to exempt from broad filters.
+	@within Sandbox
+]=]
 function PublicMethods:Except(value: any): ()
 	local priv = Private[self]
 	value = _realOf(priv._poisonMap, value)
@@ -1275,6 +1798,21 @@ function PublicMethods:Except(value: any): ()
 	priv._blacklist[value] = BLACKLIST_EXCEPTION :: any
 end
 
+--[=[
+	Removes a value or type name from the blacklist. `Unwhitelist` is an alias for this method.
+
+	```lua
+	local secret = { key = "hidden" }
+	local Sandbox = LewaBox.New()
+	Sandbox:Blacklist(secret)
+	Sandbox:Unblacklist(secret)
+
+	print(Sandbox:InBlacklist(secret)) -- false
+	```
+
+	@param value any -- Value or name to unblock.
+	@within Sandbox
+]=]
 function PublicMethods:Unblacklist(value: any): ()
 	local priv = Private[self]
 	value = _realOf(priv._poisonMap, value)
@@ -1283,12 +1821,42 @@ end
 
 PublicMethods.Unwhitelist = PublicMethods.Unblacklist
 
+--[=[
+	Blocks values with a Luau `typeof` name, such as `"Instance"`, `"Vector3"`, `"function"`, or `"table"`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:BlacklistType("Vector3")
+	Sandbox:SetGlobal("point", Vector3.new(1, 2, 3))
+
+	local ok, value = Sandbox:PcallString("return point")
+	print(ok, value) -- true nil
+	```
+
+	@param typeName string -- Luau `typeof` name to block.
+	@within Sandbox
+]=]
 function PublicMethods:BlacklistType(typeName: string): ()
 	assert(type(typeName) == "string", "LewaBox: BlacklistType expects a string")
 	local priv = Private[self]
 	priv._blacklist[typeName] = true
 end
 
+--[=[
+	Blocks one primitive type. Accepted names are `string`, `boolean`, `number`, `nil`, and `vector`. Other names raise an error.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:BlacklistPrimitive("string")
+	Sandbox:SetGlobal("text", "hidden")
+
+	local ok, value = Sandbox:PcallString("return text")
+	print(ok, value) -- true nil
+	```
+
+	@param primitive string -- Primitive type name to block.
+	@within Sandbox
+]=]
 function PublicMethods:BlacklistPrimitive(primitive: string): ()
 	assert(type(primitive) == "string", "LewaBox: BlacklistPrimitive expects a string")
 	local id = PRIMITIVE_IDS[primitive]
@@ -1297,66 +1865,190 @@ function PublicMethods:BlacklistPrimitive(primitive: string): ()
 	priv._blacklist[id] = true
 end
 
+--[=[
+	Blocks instances with this exact `ClassName`. Subclasses are not blocked by this filter.
+
+	```lua
+	local part = Instance.new("Part")
+	local Sandbox = LewaBox.New({ env = { Part = part } })
+	Sandbox:BlacklistClassName("Part")
+
+	local ok, value = Sandbox:PcallString("return Part")
+	print(ok, value) -- true nil
+	```
+
+	@param className string -- Exact class name to block.
+	@within Sandbox
+]=]
 function PublicMethods:BlacklistClassName(className: string): ()
 	assert(type(className) == "string", "LewaBox: BlacklistClassName expects a string")
 	local priv = Private[self]
 	priv._classBlacklist[className] = true
 end
 
+--[=[
+	Blocks instances that are this class or derive from it. For example, `BlacklistClass("BasePart")` blocks parts and meshes.
+
+	```lua
+	local part = Instance.new("Part")
+	local Sandbox = LewaBox.New({ env = { Part = part } })
+	Sandbox:BlacklistClass("BasePart")
+
+	local ok, value = Sandbox:PcallString("return Part")
+	print(ok, value) -- true nil
+	```
+
+	@param className string -- Class name and its derived classes to block.
+	@within Sandbox
+]=]
 function PublicMethods:BlacklistClass(className: string): ()
 	assert(type(className) == "string", "LewaBox: BlacklistClass expects a string")
 	local priv = Private[self]
 	priv._classTypeBlacklist[className] = true
 end
 
+--[=[
+	Blocks one instance and all of its descendants.
+
+	```lua
+	local folder = Instance.new("Folder")
+	local child = Instance.new("Part")
+	child.Parent = folder
+
+	local Sandbox = LewaBox.New({ env = { Folder = folder } })
+	Sandbox:BlacklistTree(folder)
+
+	local ok, value = Sandbox:PcallString("return Folder")
+	print(ok, value) -- true nil
+	```
+
+	@param root Instance -- Root instance to block.
+	@within Sandbox
+]=]
 function PublicMethods:BlacklistTree(root: Instance): ()
 	assert(typeof(root) == "Instance", "LewaBox: BlacklistTree expects an Instance")
 	local priv = Private[self]
 	priv._rootBlacklist[root] = true
 end
 
+--[=[
+	Blocks one global name. Sandbox code that reads or writes the name gets an error. The global name filter is separate from the value blacklist.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:BlacklistGlobal("os")
+	print(Sandbox:IsGlobalBlacklisted("os")) -- true
+
+	local ok, err = Sandbox:PcallString("return os.clock()")
+	print(ok, err) -- false ...blacklisted global "os" is blocked
+	```
+
+	@param name string -- Global name to block.
+	@within Sandbox
+]=]
 function PublicMethods:BlacklistGlobal(name: string): ()
 	assert(type(name) == "string", "LewaBox: BlacklistGlobal expects a string")
 	local priv = Private[self]
 	priv._globalBlacklist[name] = true
 end
 
+--[=[
+	Removes one global name from the global blacklist.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:BlacklistGlobal("os")
+	Sandbox:AllowGlobal("os")
+	print(Sandbox:IsGlobalBlacklisted("os")) -- false
+	```
+
+	@param name string -- Global name to allow.
+	@within Sandbox
+]=]
 function PublicMethods:AllowGlobal(name: string): ()
 	assert(type(name) == "string", "LewaBox: AllowGlobal expects a string")
 	local priv = Private[self]
 	priv._globalBlacklist[name] = nil
 end
 
+--[=[
+	Adds an exception for one exact `ClassName`. Instances of that class pass class filters.
+
+	@param className string -- Exact class name to exempt.
+	@within Sandbox
+]=]
 function PublicMethods:ExceptClassName(className: string): ()
 	local priv = Private[self]
 	priv._classBlacklist[className] = BLACKLIST_EXCEPTION :: any
 end
 
+--[=[
+	Adds an exception for a class and all of its derived classes.
+
+	@param className string -- Class name and derived classes to exempt.
+	@within Sandbox
+]=]
 function PublicMethods:ExceptClass(className: string): ()
 	local priv = Private[self]
 	priv._classTypeBlacklist[className] = BLACKLIST_EXCEPTION :: any
 end
 
+--[=[
+	Adds an exception for one instance and all of its descendants.
+
+	@param root Instance -- Root instance to exempt.
+	@within Sandbox
+]=]
 function PublicMethods:ExceptTree(root: Instance): ()
 	local priv = Private[self]
 	priv._rootBlacklist[root] = BLACKLIST_EXCEPTION :: any
 end
 
+--[=[
+	Removes an exact `ClassName` filter that was added by `BlacklistClassName`.
+
+	@param className string -- Exact class name to remove.
+	@within Sandbox
+]=]
 function PublicMethods:UnblacklistClassName(className: string): ()
 	local priv = Private[self]
 	priv._classBlacklist[className] = nil
 end
 
+--[=[
+	Removes a class hierarchy filter that was added by `BlacklistClass`.
+
+	@param className string -- Class name filter to remove.
+	@within Sandbox
+]=]
 function PublicMethods:UnblacklistClass(className: string): ()
 	local priv = Private[self]
 	priv._classTypeBlacklist[className] = nil
 end
 
+--[=[
+	Removes an instance tree filter that was added by `BlacklistTree`.
+
+	@param root Instance -- Root instance filter to remove.
+	@within Sandbox
+]=]
 function PublicMethods:UnblacklistTree(root: Instance): ()
 	local priv = Private[self]
 	priv._rootBlacklist[root] = nil
 end
 
+--[=[
+	Removes a primitive type filter that was added by `BlacklistPrimitive`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:BlacklistPrimitive("string")
+	Sandbox:UnblacklistPrimitive("string")
+	```
+
+	@param primitive string -- Primitive type name to unblock.
+	@within Sandbox
+]=]
 function PublicMethods:UnblacklistPrimitive(primitive: string): ()
 	local id = PRIMITIVE_IDS[primitive]
 	if id then
@@ -1365,6 +2057,21 @@ function PublicMethods:UnblacklistPrimitive(primitive: string): ()
 	end
 end
 
+--[=[
+	Returns a frozen copy of the current filter settings and mode.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	local snapshot = Sandbox:SnapshotFilter()
+
+	Sandbox:BlacklistClassName("Part")
+	Sandbox:SetMode(LewaBox.Enums.FilterMode.Whitelist)
+	Sandbox:RestoreFilter(snapshot)
+	```
+
+	@return Types.FilterSnapshot -- Snapshot that can be passed to `RestoreFilter`.
+	@within Sandbox
+]=]
 function PublicMethods:SnapshotFilter(): Types.FilterSnapshot
 	local priv = Private[self]
 	local function copyMap(m: { [any]: any }): { [any]: any }
@@ -1381,6 +2088,21 @@ function PublicMethods:SnapshotFilter(): Types.FilterSnapshot
 	}) :: Types.FilterSnapshot
 end
 
+--[=[
+	Replaces the current filter entries and filter mode with the values from a snapshot made by `SnapshotFilter`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	local snapshot = Sandbox:SnapshotFilter()
+
+	Sandbox:BlacklistClassName("Part")
+	Sandbox:RestoreFilter(snapshot)
+	print(Sandbox:InBlacklist(Instance.new("Part"))) -- false
+	```
+
+	@param snapshot Types.FilterSnapshot -- Filter snapshot to apply.
+	@within Sandbox
+]=]
 function PublicMethods:RestoreFilter(snapshot: Types.FilterSnapshot): ()
 	local priv = Private[self]
 
@@ -1405,6 +2127,28 @@ function PublicMethods:RestoreFilter(snapshot: Types.FilterSnapshot): ()
 end
 
 -- InBlacklist
+--[=[
+	Checks whether a value is blocked by the current filter mode and filters. Without an error level it returns a boolean and does not raise. With `errLevel` greater than `0`, a blocked value raises an error.
+
+	```lua
+	local secret = { token = "abc" }
+	local Sandbox = LewaBox.New()
+	Sandbox:Blacklist(secret)
+
+	print(Sandbox:InBlacklist(secret)) -- true
+
+	local ok, err = pcall(function()
+		return Sandbox:InBlacklist(secret, 2)
+	end)
+	print(ok, err) -- false ...blacklisted value
+	```
+
+	@param value any -- Value to check.
+	@param errLevel number? -- Error level for a blocked value. Use `0` or `nil` to return a boolean.
+	@param restrictLevel number? -- Error level for restricted values. A restriction can also terminate the sandbox.
+	@return boolean -- True when the value is blocked.
+	@within Sandbox
+]=]
 function PublicMethods:InBlacklist(value: any, errLevel: number?, restrictLevel: number?): boolean
 	local priv = Private[self]
 
@@ -1511,6 +2255,23 @@ function PublicMethods:InBlacklist(value: any, errLevel: number?, restrictLevel:
 end
 
 -- FilterValue
+--[=[
+	Runs a value through the sandbox filter and returns the value to use. It returns the value, its redirection, or `nil` when the value is blocked.
+
+	```lua
+	local secret = { token = "abc" }
+	local Sandbox = LewaBox.New()
+	Sandbox:Blacklist(secret)
+
+	print(Sandbox:FilterValue(secret)) -- nil
+	```
+
+	@param value any -- Value to filter.
+	@param errLevel number? -- Error level for a blocked value.
+	@param restrictLevel number? -- Error level for restricted values.
+	@return any -- The filtered value, its redirection, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:FilterValue(value: any, errLevel: number?, restrictLevel: number?): any
 	if errLevel and errLevel > 0 then errLevel += 1 end
 	if restrictLevel and restrictLevel > 0 then restrictLevel += 1 end
@@ -1539,6 +2300,24 @@ function PublicMethods:FilterValue(value: any, errLevel: number?, restrictLevel:
 end
 
 -- Restrictions
+--[=[
+	Blocks access to one value. When sandbox code touches the value, the sandbox raises an error with `errMsg`. If `terminate` is `true`, the sandbox also calls `Terminate(errMsg or true)`. Primitive values are ignored; use a global name filter or primitive filter for those.
+
+	```lua
+	local secret = { token = "abc" }
+	local Sandbox = LewaBox.New()
+	Sandbox:Restrict(secret, "secret data is blocked")
+	Sandbox:SetGlobal("secret", secret)
+
+	local ok, err = Sandbox:PcallString("return secret.token")
+	print(ok, err) -- false secret data is blocked
+	```
+
+	@param value any -- Non-primitive value to restrict.
+	@param errMsg string? -- Error message raised on access.
+	@param terminate boolean? -- Terminate the sandbox on access when `true`.
+	@within Sandbox
+]=]
 function PublicMethods:Restrict(value: any, errMsg: string?, terminate: boolean?): ()
 	local priv = Private[self]
 	local prim = type(value)
@@ -1550,6 +2329,20 @@ function PublicMethods:Restrict(value: any, errMsg: string?, terminate: boolean?
 	}
 end
 
+--[=[
+	Blocks access to a value and every value inside its tables. It does not walk Instance descendants; use `BlacklistTree` for an Instance tree.
+
+	```lua
+	local data = { api = { token = "abc" } }
+	local Sandbox = LewaBox.New()
+	Sandbox:RestrictTree(data, "data is blocked")
+	```
+
+	@param object any -- Value to restrict.
+	@param errMsg string? -- Error message raised on access.
+	@param terminate boolean? -- Terminate the sandbox on access when `true`.
+	@within Sandbox
+]=]
 function PublicMethods:RestrictTree(object: any, errMsg: string?, terminate: boolean?): ()
 	local priv = Private[self]
 	local queue = { object }
@@ -1568,12 +2361,54 @@ function PublicMethods:RestrictTree(object: any, errMsg: string?, terminate: boo
 	end
 end
 
+--[=[
+	Removes one value from results returned by sandbox-proxied functions. The slot becomes `nil` instead of raising an error.
+
+	```lua
+	local hidden = { label = "hidden" }
+	local Sandbox = LewaBox.New()
+	Sandbox:RestrictReturn(hidden)
+
+	local provider = Sandbox:Import(function()
+		return hidden, "visible"
+	end)
+
+	Sandbox:SetGlobal("provider", provider)
+	local ok, first, second = Sandbox:PcallString("return provider()")
+	print(ok, first, second) -- true nil visible
+	```
+
+	@param value any -- Value to remove from return lists.
+	@within Sandbox
+]=]
 function PublicMethods:RestrictReturn(value: any): ()
 	local priv = Private[self]
 	local real = _realOf(priv._poisonMap, value)
 	priv._restrictedReturns[real] = true
 end
 
+--[=[
+	Blocks strings that match a Lua pattern when a proxied function returns them. Call it again to add more patterns. Pass `nil` for `pattern` to clear every pattern.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:RestrictPattern("token=.*", "token strings are blocked")
+
+	local provider = Sandbox:Import(function()
+		return "token=abc123"
+	end)
+
+	Sandbox:SetGlobal("provider", provider)
+	local ok, err = Sandbox:PcallString("return provider()")
+	print(ok, err) -- false token strings are blocked
+
+	Sandbox:RestrictPattern(nil) -- clear patterns
+	```
+
+	@param pattern string? -- Lua pattern to block. Pass `nil` to clear all patterns.
+	@param errMsg string? -- Error message raised when a returned string matches.
+	@within Sandbox
+]=]
 function PublicMethods:RestrictPattern(pattern: string?, errMsg: string?): ()
 	local priv = Private[self]
 	if pattern == nil then
@@ -1583,6 +2418,22 @@ function PublicMethods:RestrictPattern(pattern: string?, errMsg: string?): ()
 	priv._restrictedPatterns[pattern] = errMsg or 'LewaBox: restricted pattern matched'
 end
 
+--[=[
+	Sets a memory growth limit in bytes. LewaBox takes a baseline when you set the limit and checks Lua heap growth during limit ticks. Pass `nil` to remove the limit. `gcinfo()` measures the whole Lua heap, so this limit is approximate.
+
+	```lua
+	local Sandbox = LewaBox.New({
+		timeoutSeconds = 1,
+		memoryLimitBytes = 1024 * 1024,
+	})
+
+	print(Sandbox:GetStats().IsTerminated) -- false
+	Sandbox:SetMemoryLimit(nil) -- remove the limit
+	```
+
+	@param bytes number? -- Allowed heap growth in bytes, or `nil` to remove the limit.
+	@within Sandbox
+]=]
 function PublicMethods:SetMemoryLimit(bytes: number?): ()
 	local priv = Private[self]
 	priv._memoryLimitBytes = bytes
@@ -1590,12 +2441,56 @@ function PublicMethods:SetMemoryLimit(bytes: number?): ()
 	priv._memoryCheckCounter = 0
 end
 
+--[=[
+	Sets the number of limit checks a run can use before it stops. LewaBox inserts limit checks at loop starts and function bodies, so this value is not a raw Luau instruction count. Pass `nil` to remove the limit. When the limit passes, the sandbox terminates with `Instruction limit exceeded`.
+
+	```lua
+	local Sandbox = LewaBox.New({ instructionLimit = 1000 })
+
+	local ok, err = Sandbox:PcallString([[
+		local total = 0
+		for i = 1, 100000 do
+			total += i
+		end
+		return total
+	]])
+
+	print(ok, err) -- false Instruction limit exceeded
+	Sandbox:SetInstructionLimit(nil)
+	```
+
+	@param count number? -- Limit check count, or `nil` to remove the limit.
+	@within Sandbox
+]=]
 function PublicMethods:SetInstructionLimit(count: number?): ()
 	local priv = Private[self]
 	priv._instructionLimit = count
 end
 
 -- Redirections
+--[=[
+	Replaces one value with another value when it passes through the sandbox filter.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	local provider = Sandbox:Import(function()
+		return "old"
+	end)
+
+	Sandbox:SetGlobal("provider", provider)
+	Sandbox:Redirect(provider, Sandbox:Import(function()
+		return "new"
+	end))
+
+	local ok, result = Sandbox:PcallString("return provider()")
+	print(ok, result) -- true new
+	Sandbox:RemoveRedirect(provider)
+	```
+
+	@param valueA any -- Value to replace.
+	@param valueB any -- Replacement value.
+	@within Sandbox
+]=]
 function PublicMethods:Redirect(valueA: any, valueB: any): ()
 	local priv = Private[self]
 	local real = _realOf(priv._poisonMap, valueA)
@@ -1605,12 +2500,45 @@ function PublicMethods:Redirect(valueA: any, valueB: any): ()
 	end
 end
 
+--[=[
+	Replaces one value with the result of a callback. The callback gets the sandbox and the value on each use.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	local provider = Sandbox:Import(function()
+		return "old"
+	end)
+
+	Sandbox:SetGlobal("provider", provider)
+	Sandbox:RedirectHandle(provider, function(sandbox, value)
+		return sandbox:Import(function()
+			return "handled"
+		end)
+	end)
+	```
+
+	@param valueA any -- Value to replace.
+	@param callback (sandbox: Sandbox, value: any) -> any -- Function that returns the replacement value.
+	@within Sandbox
+]=]
 function PublicMethods:RedirectHandle(valueA: any, callback: (sandbox: Sandbox, value: any) -> any): ()
 	local priv = Private[self]
 	local real = _realOf(priv._poisonMap, valueA)
 	priv._redirections[real] = { Callback = callback }
 end
 
+--[=[
+	Removes the redirection for one value. The value passes through unchanged again.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:Redirect(a, b)
+	Sandbox:RemoveRedirect(a)
+	```
+
+	@param valueA any -- Value whose redirection to remove.
+	@within Sandbox
+]=]
 function PublicMethods:RemoveRedirect(valueA: any): ()
 	local priv = Private[self]
 	local real = _realOf(priv._poisonMap, valueA)
@@ -1618,6 +2546,13 @@ function PublicMethods:RemoveRedirect(valueA: any): ()
 	priv._redirections[valueA] = nil
 end
 
+--[=[
+	Returns the redirection entry for a value, or `nil` when the value has no redirection.
+
+	@param value any -- Value to check.
+	@return Types.RedirectionEntry? -- The redirection entry, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetRedirected(value: any): Types.RedirectionEntry?
 	local priv = Private[self]
 	local real = priv._poisonMap.Real[value]
@@ -1628,6 +2563,20 @@ function PublicMethods:__redirectScript(newScript: Instance): ()
 	self:Redirect(script, newScript)
 end
 
+--[=[
+	Sets the script instance that sandboxed code sees as `script`. For a `BaseScript`, LewaBox also watches the `Disabled` property: a disabled script terminates the sandbox, and an enabled script calls `Unterminate()`. Pass `nil` to clear the setting.
+
+	```lua
+	local scriptObject = Instance.new("Script")
+	local Sandbox = LewaBox.New()
+
+	Sandbox:SetScript(scriptObject)
+	Sandbox:SetScript(nil) -- clear the script
+	```
+
+	@param newScript Instance? -- Script instance to emulate, or `nil` to clear it.
+	@within Sandbox
+]=]
 function PublicMethods:SetScript(newScript: Instance?): ()
 	local priv = Private[self]
 
@@ -1668,6 +2617,15 @@ function PublicMethods:SetScript(newScript: Instance?): ()
 end
 
 -- RedirectorDefaults
+--[=[
+	Installs the default redirections once. The constructor calls this unless you pass `noRedirectorDefaults = true`. Defaults wrap `wait`, `delay`, `coroutine.resume`, `pairs`, `ipairs`, `type`, `typeof`, and `require`, and add instance creation tracking.
+
+	```lua
+	local Sandbox = LewaBox.New({ noRedirectorDefaults = true })
+	Sandbox:RedirectorDefaults()
+	```
+	@within Sandbox
+]=]
 function PublicMethods:RedirectorDefaults(): ()
 	local priv = Private[self]
 	if priv._defaultsRedirected then return end
@@ -1798,37 +2756,133 @@ function PublicMethods:RedirectorDefaults(): ()
 end
 
 -- Modules / Require
+--[=[
+	Sets how `require` behaves inside the sandbox: `Disable`, `Vanilla`, `Roblox`, or `Custom`.
+
+	```lua
+	local Enums = LewaBox.Enums
+	local Sandbox = LewaBox.New()
+
+	Sandbox:SetRequireMode(Enums.RequireMode.Disable)
+	local ok, err = Sandbox:PcallString("return require('anything')")
+	print(ok, err) -- false ...require is disabled in this sandbox
+	```
+
+	@param mode Types.RequireMode -- New require mode from `LewaBox.Enums.RequireMode`.
+	@within Sandbox
+]=]
 function PublicMethods:SetRequireMode(mode: Types.RequireMode): ()
 	local priv = Private[self]
 	priv._requireMode = mode
 end
 
+--[=[
+	Returns the active require mode.
+
+	@return Types.RequireMode -- The active `Enums.RequireMode` value.
+	@within Sandbox
+]=]
 function PublicMethods:GetRequireMode(): Types.RequireMode
 	local priv = Private[self]
 	return priv._requireMode
 end
 
+--[=[
+	Sets a custom require hook and switches the sandbox to `Custom` require mode. The hook gets the target passed to `require` and returns the module value, or raises an error.
+
+	```lua
+	local Sandbox = LewaBox.New()
+
+	Sandbox:SetRequireHook(function(target)
+		if target == "mathx" then
+			return { double = function(value) return value * 2 end }
+		end
+		error("module not found: " .. tostring(target))
+	end)
+
+	local ok, result = Sandbox:PcallString([[
+		local mathx = require("mathx")
+		return mathx.double(21)
+	]])
+	print(ok, result) -- true 42
+	```
+
+	@param fn Types.RequireHook -- Function with the form `(target) -> any`.
+	@within Sandbox
+]=]
 function PublicMethods:SetRequireHook(fn: Types.RequireHook): ()
 	local priv = Private[self]
 	priv._requireHook = fn
 	priv._requireMode = RequireModeEnum.Custom
 end
 
+--[=[
+	Adds a module to the sandbox module list. The sandbox imports the value and stores it under `key`. Module list entries resolve before the active require mode runs.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:AddModule("config", { version = 2 })
+
+	print(Sandbox:GetModule("config").version) -- 2
+
+	local ok, version = Sandbox:PcallString([[
+		local config = require("config")
+		return config.version
+	]])
+	print(ok, version) -- true 2
+	```
+
+	@param key any -- Key that `require` receives.
+	@param value any -- Module value to store.
+	@within Sandbox
+]=]
 function PublicMethods:AddModule(key: any, value: any): ()
 	local priv = Private[self]
 	priv._modules[key] = self:Import(value)
 end
 
+--[=[
+	Removes one module from the sandbox module list.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:AddModule("config", { version = 2 })
+	Sandbox:RemoveModule("config")
+	print(Sandbox:GetModule("config")) -- nil
+	```
+
+	@param key any -- Key to remove.
+	@within Sandbox
+]=]
 function PublicMethods:RemoveModule(key: any): ()
 	local priv = Private[self]
 	priv._modules[key] = nil
 end
 
+--[=[
+	Returns a module from the sandbox module list, or `nil` when the key is absent.
+
+	@param key any -- Key to look up.
+	@return any -- The stored module, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetModule(key: any): any
 	local priv = Private[self]
 	return priv._modules[key]
 end
 
+--[=[
+	Returns all keys in the sandbox module list.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:AddModule("config", { version = 2 })
+	print(Sandbox:ListModules()[1]) -- config
+	```
+
+	@return { any } -- Array of module keys.
+	@within Sandbox
+]=]
 function PublicMethods:ListModules(): { any }
 	local priv = Private[self]
 	local keys: { any } = {}
@@ -1838,22 +2892,69 @@ function PublicMethods:ListModules(): { any }
 	return keys
 end
 
+--[=[
+	Allows `require` calls with number asset IDs in `Roblox` require mode.
+
+	```lua
+	local Sandbox = LewaBox.New({
+		requireMode = LewaBox.Enums.RequireMode.Roblox,
+	})
+
+	Sandbox:AllowAssetRequires()
+	```
+	@within Sandbox
+]=]
 function PublicMethods:AllowAssetRequires(): ()
 	local priv = Private[self]
 	priv._assetRequires = true
 end
 
+--[=[
+	Blocks `require` calls with number asset IDs in `Roblox` require mode. This is the default.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:AllowAssetRequires()
+	Sandbox:RestrictAssetRequires()
+	```
+	@within Sandbox
+]=]
 function PublicMethods:RestrictAssetRequires(): ()
 	local priv = Private[self]
 	priv._assetRequires = false
 end
 
 -- Restrict-match
+--[=[
+	Adds a source pattern check. LewaBox tests each check against the raw source text before the code compiles. A match blocks the run with the entry message.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:AddRestrictMatch({ k = "getfenv", err = "getfenv is not allowed" })
+
+	local ok, err = Sandbox:PcallString("return getfenv()")
+	print(ok, err) -- false getfenv is not allowed
+	```
+
+	@param entry Types.RestrictMatchEntry -- Entry with `k` (Lua pattern) and `err` (error message).
+	@within Sandbox
+]=]
 function PublicMethods:AddRestrictMatch(entry: Types.RestrictMatchEntry): ()
 	local priv = Private[self]
 	_insert(priv._restrictMatch, entry)
 end
 
+--[=[
+	Removes one source pattern check by its pattern text.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:RemoveRestrictMatch("getfenv")
+	```
+
+	@param pattern string -- Pattern text passed to `AddRestrictMatch`.
+	@within Sandbox
+]=]
 function PublicMethods:RemoveRestrictMatch(pattern: string): ()
 	local priv = Private[self]
 	local list = priv._restrictMatch :: { Types.RestrictMatchEntry }
@@ -1865,6 +2966,15 @@ function PublicMethods:RemoveRestrictMatch(pattern: string): ()
 	end
 end
 
+--[=[
+	Removes every source pattern check.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:ClearRestrictMatch()
+	```
+	@within Sandbox
+]=]
 function PublicMethods:ClearRestrictMatch(): ()
 	local priv = Private[self]
 	_clear(priv._restrictMatch)
@@ -1999,6 +3109,25 @@ end
 --	return value
 --end
 
+--[=[
+	Returns a proxy for a table, userdata, or function. Each read, write, call, or metamethod on the proxy checks termination and filters again. Primitive values pass through unchanged. A blocked value returns `nil`, unless `errLevel` is greater than `0`, which raises an error.
+
+	```lua
+	local data = { count = 1 }
+	local Sandbox = LewaBox.New()
+	local proxy = Sandbox:Poison(data)
+
+	print(proxy.count) -- 1
+	proxy.count = 2
+	print(data.count) -- 2
+	```
+
+	@param value any -- Value to wrap in a proxy.
+	@param errLevel number? -- Error level for blocked values.
+	@param restrictLevel number? -- Error level for restricted values.
+	@return any -- The proxied value, or a primitive value unchanged.
+	@within Sandbox
+]=]
 function PublicMethods:Poison(value: any, errLevel: number?, restrictLevel: number?): any
 	local priv = Private[self]
 	local poisonMap = priv._poisonMap
@@ -2143,6 +3272,26 @@ function PublicMethods:Poison(value: any, errLevel: number?, restrictLevel: numb
 end
 
 -- Import
+--[=[
+	Prepares a host value for sandbox code. Tables, functions, and userdata become proxies. The sandbox caches imported values, so the same host value maps to the same sandbox value.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	local helper = Sandbox:Import({
+		double = function(value)
+			return value * 2
+		end,
+	})
+
+	Sandbox:SetGlobal("helper", helper)
+	local ok, result = Sandbox:PcallString("return helper.double(21)")
+	print(ok, result) -- true 42
+	```
+
+	@param object any -- Host value to import.
+	@return any -- Sandbox value to give to sandbox code.
+	@within Sandbox
+]=]
 function PublicMethods:Import(object: any): any
 	local priv = Private[self]
 	local poisonMap = priv._poisonMap
@@ -2224,6 +3373,25 @@ function PublicMethods:Import(object: any): any
 end
 
 -- Export
+--[=[
+	Turns a sandbox function into a wrapper that host code can call. The wrapper checks termination, poisons arguments, and exports results. For values that are not functions, `Export` returns `nil`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	local adder = Sandbox:ExecuteString([[
+		return function(a, b)
+			return a + b
+		end
+	]])
+
+	local hostAdder = Sandbox:Export(adder)
+	print(hostAdder(2, 3)) -- 5
+	```
+
+	@param object any -- Sandbox function to wrap for host use.
+	@return any -- Host-callable function, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:Export(object: any): any
 	local priv = Private[self]
 	local poisonMap = priv._poisonMap
@@ -2282,12 +3450,44 @@ function PublicMethods:Export(object: any): any
 	return nil
 end
 
+--[=[
+	Returns the real value behind a proxy, or `nil` when the value is not a proxy.
+
+	```lua
+	local data = { count = 1 }
+	local Sandbox = LewaBox.New()
+	local proxy = Sandbox:Poison(data)
+
+	print(Sandbox:GetRealOf(proxy) == data) -- true
+	```
+
+	@param value any -- Value to unwrap.
+	@return any -- The real value, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetRealOf(value: any): any
 	local priv = Private[self]
 	return priv._poisonMap.Real[value]
 end
 
 -- Lifecycle
+--[=[
+	Stops the sandbox and sets the termination reason. `Terminated` becomes the reason, or `true` when no reason is given, and `IsTerminated` becomes `true`. Terminate also disables emulated scripts, disconnects tracked connections, cleans up instances when tracking is on, and fires `OnTerminate`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox.OnTerminate:Connect(function(reason)
+		print("terminated:", reason)
+	end)
+
+	Sandbox:Terminate("stop now")
+	print(Sandbox.IsTerminated) -- true
+	print(Sandbox.Terminated) -- stop now
+	```
+
+	@param reason (string | boolean)? -- Termination reason. Defaults to `true`.
+	@within Sandbox
+]=]
 function PublicMethods:Terminate(reason: (string | boolean)?): ()
 	local priv = Private[self]
 	if self.Terminated then return end
@@ -2340,6 +3540,17 @@ function PublicMethods:Terminate(reason: (string | boolean)?): ()
 	self.OnTerminate:Fire(reason or true)
 end
 
+--[=[
+	Clears the terminated state and enables scripts that `Terminate` disabled. Fires `OnUnterminate`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:Terminate("stop")
+	Sandbox:Unterminate()
+	print(Sandbox.IsTerminated) -- false
+	```
+	@within Sandbox
+]=]
 function PublicMethods:Unterminate(): ()
 	local priv = Private[self]
 	self.Terminated   = false
@@ -2359,6 +3570,18 @@ function PublicMethods:Unterminate(): ()
 	self.OnUnterminate:Fire()
 end
 
+--[=[
+	Raises an error when the sandbox is terminated. Loaded code calls this during checks. If the reason is a string, this method raises that string. If the reason is `true`, it yields until the thread closes.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:Terminate("stop")
+
+	local ok, err = pcall(Sandbox.CheckTermination, Sandbox)
+	print(ok, err) -- false stop
+	```
+	@within Sandbox
+]=]
 function PublicMethods:CheckTermination(): ()
 	local reason = self.Terminated
 	if not reason then return end
@@ -2378,6 +3601,23 @@ function PublicMethods:CheckTermination(): ()
 end
 
 -- Profiling
+--[=[
+	Returns a frozen stats table with counts, timing, memory use, and settings. Enable profiling to collect execution counts and timing.
+
+	```lua
+	local Sandbox = LewaBox.New({ tag = "profiled", profilingEnabled = true })
+	Sandbox:PcallString("return 1 + 1")
+	Sandbox:PcallString("error('bad')")
+
+	local stats = Sandbox:GetStats()
+	print(stats.Tag) -- profiled
+	print(stats.ExecutionCount >= 1) -- true
+	print(stats.ErrorCount) -- 1
+	```
+
+	@return Types.SandboxStats -- Frozen table of sandbox stats.
+	@within Sandbox
+]=]
 function PublicMethods:GetStats(): Types.SandboxStats
 	local priv = Private[self]
 	return _freeze({
@@ -2399,16 +3639,39 @@ function PublicMethods:GetStats(): Types.SandboxStats
 	}) :: Types.SandboxStats
 end
 
+--[=[
+	Returns the recorded call count. `ResetStats()` sets it back to zero.
+
+	@return number -- Recorded call count.
+	@within Sandbox
+]=]
 function PublicMethods:GetCallCount(): number
 	local priv = Private[self]
 	return priv._callCount
 end
 
+--[=[
+	Returns the recorded execution time in seconds. Profiling must be on for runs to add to it. `ResetStats()` sets it back to zero.
+
+	@return number -- Recorded execution time in seconds.
+	@within Sandbox
+]=]
 function PublicMethods:GetExecutionTime(): number
 	local priv = Private[self]
 	return priv._executionTime
 end
 
+--[=[
+	Resets the call count, execution time, execution count, and error count to zero.
+
+	```lua
+	local Sandbox = LewaBox.New({ profilingEnabled = true })
+	Sandbox:PcallString("error('bad')")
+	Sandbox:ResetStats()
+	print(Sandbox:GetStats().ErrorCount) -- 0
+	```
+	@within Sandbox
+]=]
 function PublicMethods:ResetStats(): ()
 	local priv = Private[self]
 	priv._callCount     = 0
@@ -2417,49 +3680,172 @@ function PublicMethods:ResetStats(): ()
 	priv._errorCount    = 0
 end
 
+--[=[
+	Turns profiling collection on. While profiling is on, runs record execution count and execution time.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:EnableProfiling()
+	Sandbox:PcallString("return 1 + 1")
+	print(Sandbox:GetStats().IsProfiling) -- true
+	```
+	@within Sandbox
+]=]
 function PublicMethods:EnableProfiling(): ()
 	local priv = Private[self]
 	priv._profilingEnabled = true
 end
 
+--[=[
+	Turns profiling collection off. Existing stats stay until you call `ResetStats()`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:EnableProfiling()
+	Sandbox:DisableProfiling()
+	print(Sandbox:GetStats().IsProfiling) -- false
+	```
+	@within Sandbox
+]=]
 function PublicMethods:DisableProfiling(): ()
 	local priv = Private[self]
 	priv._profilingEnabled = false
 end
 
 -- Activity
+--[=[
+	Turns activity tracking on. Activity tracking records actions that happen through LewaBox checks. It is off by default.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:EnableActivityTracking()
+	Sandbox:SetGlobal("answer", 42)
+	Sandbox:PcallString("return answer")
+
+	print(#Sandbox:GetActivityHistory() > 0) -- true
+	```
+	@within Sandbox
+]=]
 function PublicMethods:EnableActivityTracking(): ()
 	local priv = Private[self]
 	priv._activityEnabled = true
 end
 
+--[=[
+	Turns activity tracking off. Existing history stays until you call `ResetActivity()`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:EnableActivityTracking()
+	Sandbox:DisableActivityTracking()
+	```
+	@within Sandbox
+]=]
 function PublicMethods:DisableActivityTracking(): ()
 	local priv = Private[self]
 	priv._activityEnabled = false
 end
 
+--[=[
+	Records a manual activity event when activity tracking is on. Use the recorder names `"Call"`, `"Get"`, `"Set"`, `"GetGlobal"`, or `"SetGlobal"`. The names are case-sensitive.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:EnableActivityTracking()
+	Sandbox:ActivityEvent("GetGlobal", "answer", 42)
+
+	local history = Sandbox:GetActivityHistory()
+	print(history[1].event, history[1].index, history[1].value) -- getGlobal answer 42
+	```
+
+	@param eventType string -- Recorder event name.
+	@param ... any -- Event values such as the global name and value.
+	@within Sandbox
+]=]
 function PublicMethods:ActivityEvent(eventType: string, ...: any): ()
 	local priv = Private[self]
 	if not rawget(priv, "_activityEnabled") then return end
 	priv._activity:Track(eventType, ...)
 end
 
+--[=[
+	Returns the activity history or a text report, depending on the format. `ReportFormat.Data` returns the raw history array. `ReportFormat.H6x` returns a text report. `ReportFormat.Lua` returns a placeholder string and is not implemented yet.
+
+	```lua
+	local Enums = LewaBox.Enums
+	local Sandbox = LewaBox.New()
+	Sandbox:EnableActivityTracking()
+	Sandbox:ActivityEvent("SetGlobal", "answer", 42)
+
+	local history = Sandbox:GenerateActivityReport(Enums.ReportFormat.Data)
+	print(#history) -- 1
+
+	local report = Sandbox:GenerateActivityReport(Enums.ReportFormat.H6x)
+	print(type(report)) -- string
+	```
+
+	@param format Types.ReportFormat -- Report format from `LewaBox.Enums.ReportFormat`.
+	@return string | { Types.ActivityEntry } -- Text report, or the history array for the `Data` format.
+	@within Sandbox
+]=]
 function PublicMethods:GenerateActivityReport(format: Types.ReportFormat): string | { Types.ActivityEntry }
 	local priv = Private[self]
 	return priv._activity:GenerateReport(format)
 end
 
+--[=[
+	Clears the activity history.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:EnableActivityTracking()
+	Sandbox:ResetActivity()
+	print(#Sandbox:GetActivityHistory()) -- 0
+	```
+	@within Sandbox
+]=]
 function PublicMethods:ResetActivity(): ()
 	local priv = Private[self]
 	priv._activity:Reset()
 end
 
+--[=[
+	Returns the recorded activity entries. Each entry has an `event` field with one of `"call"`, `"get"`, `"set"`, `"getGlobal"`, or `"setGlobal"`.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:EnableActivityTracking()
+	Sandbox:SetGlobal("answer", 42)
+	Sandbox:PcallString("return answer")
+
+	for _, entry in ipairs(Sandbox:GetActivityHistory()) do
+		print(entry.event)
+	end
+	```
+
+	@return { Types.ActivityEntry } -- Array of activity entries.
+	@within Sandbox
+]=]
 function PublicMethods:GetActivityHistory(): { Types.ActivityEntry }
 	local priv = Private[self]
 	return priv._activity:GetHistory()
 end
 
 -- Clone / Fork
+--[=[
+	Returns a new sandbox with the same settings, globals, filters, modules, redirections, restrictions, executor, and hooks. The clone tag ends in `_clone`. Clone does not copy the instruction limit, memory limit, activity history, or stats.
+
+	```lua
+	local Sandbox = LewaBox.New({ tag = "base" })
+	Sandbox:BlacklistClassName("Part")
+
+	local clone = Sandbox:Clone()
+	print(clone:GetTag()) -- base_clone
+	```
+
+	@return Sandbox -- The cloned sandbox.
+	@within Sandbox
+]=]
 function PublicMethods:Clone(): Sandbox
 	local priv = Private[self]
 	local snap = self:SnapshotFilter()
@@ -2527,6 +3913,26 @@ function PublicMethods:Clone(): Sandbox
 	return newSB
 end
 
+--[=[
+	Clones the sandbox and applies new options. Fork uses `executor`, `requireMode`, `filterMode`, `tag`, `profilingEnabled`, `globals`, and `restrictMatch` overrides. It ignores other option fields.
+
+	```lua
+	local Sandbox = LewaBox.New({ tag = "base" })
+
+	local fork = Sandbox:Fork({
+		tag = "forked",
+		globals = { bonus = 5 },
+		timeoutSeconds = 1,
+	})
+
+	print(fork:GetTag()) -- forked
+	print(fork:GetGlobal("bonus")) -- 5
+	```
+
+	@param overrides Types.SandboxOptions? -- Options to apply to the fork.
+	@return Sandbox -- The forked sandbox.
+	@within Sandbox
+]=]
 function PublicMethods:Fork(overrides: Types.SandboxOptions?): Sandbox
 	local clone = self:Clone()
 	local privClone = Private[clone]
@@ -2548,6 +3954,24 @@ function PublicMethods:Fork(overrides: Types.SandboxOptions?): Sandbox
 	return clone
 end
 
+--[=[
+	Sets a run timeout in seconds and an optional error message. The value must be positive. When a run passes the timeout, the sandbox terminates and the run fails. Use `ClearTimeout()` and `Unterminate()` before more runs.
+
+	```lua
+	local Sandbox = LewaBox.New({ timeoutSeconds = 0.5 })
+
+	local ok, err = Sandbox:PcallString("while true do end")
+	print(ok, err) -- false LewaBox: execution timed out after 0.5s
+	print(Sandbox.IsTerminated) -- true
+
+	Sandbox:ClearTimeout()
+	Sandbox:Unterminate()
+	```
+
+	@param seconds number -- Timeout in seconds. Must be greater than zero.
+	@param message string? -- Custom timeout error message.
+	@within Sandbox
+]=]
 function PublicMethods:SetTimeout(seconds: number, message: string?): ()
 	assert(type(seconds) == "number" and seconds > 0,
 		"LewaBox: SetTimeout expects a positive number")
@@ -2556,6 +3980,16 @@ function PublicMethods:SetTimeout(seconds: number, message: string?): ()
 	priv._timeoutMessage = message
 end
 
+--[=[
+	Removes the run timeout and its custom message.
+
+	```lua
+	local Sandbox = LewaBox.New({ timeoutSeconds = 1 })
+	Sandbox:ClearTimeout()
+	print(Sandbox:GetStats().IsTerminated) -- false
+	```
+	@within Sandbox
+]=]
 function PublicMethods:ClearTimeout(): ()
 	local priv = Private[self]
 	priv._timeoutSeconds = nil
@@ -2563,6 +3997,16 @@ function PublicMethods:ClearTimeout(): ()
 end
 
 -- RestrictionDefaults
+--[=[
+	Applies the default restrictions once. The constructor calls this unless you pass `noRestrictionDefaults = true`. Defaults restrict the LewaBox module folder and the Sandbox object with termination, and block the default global names when the sandbox uses the default environment. Calling it again has no effect.
+
+	```lua
+	local Sandbox = LewaBox.New({ noRestrictionDefaults = true })
+	Sandbox:RestrictionDefaults()
+	print(Sandbox:IsGlobalBlacklisted("game")) -- true
+	```
+	@within Sandbox
+]=]
 function PublicMethods:RestrictionDefaults(): ()
 	local priv = Private[self]
 	if priv._defaultsRestricted then return end
@@ -2612,6 +4056,18 @@ local function installInstanceTracking(self: any, priv: any): ()
 	priv._cloneTracker = originalCloneTracker
 end
 
+--[=[
+	Turns instance tracking on or off. When tracking is on, sandbox code that creates instances with `Instance.new`, `Instance.fromExisting`, or `:Clone()` records them.
+
+	```lua
+	local Sandbox = LewaBox.New({ env = { Instance = Instance } })
+	Sandbox:TrackInstances(true)
+	print(Sandbox:IsTrackingInstances()) -- true
+	```
+
+	@param enable boolean -- Turn instance tracking on (`true`) or off (`false`).
+	@within Sandbox
+]=]
 function PublicMethods:TrackInstances(enable: boolean): ()
 	local priv = Private[self]
 	priv._trackInstances = enable
@@ -2621,11 +4077,37 @@ function PublicMethods:TrackInstances(enable: boolean): ()
 end
 
 
+--[=[
+	Returns true when instance tracking is on.
+
+	@return boolean -- Current instance tracking state.
+	@within Sandbox
+]=]
 function PublicMethods:IsTrackingInstances(): boolean
 	local priv = Private[self]
 	return priv._trackInstances
 end
 
+--[=[
+	Returns tracked instances. Created instances come first, then instances that sandbox code read. Instance tracking must be on.
+
+	```lua
+	local Sandbox = LewaBox.New({
+		env = { Instance = Instance },
+		trackInstances = true,
+	})
+	Sandbox:PcallString([[
+		local part = Instance.new("Part")
+		part.Name = "SandboxPart"
+	]])
+
+	local tracked = Sandbox:GetTrackedInstances()
+	print(#tracked >= 1) -- true
+	```
+
+	@return { Instance } -- Array of tracked instances.
+	@within Sandbox
+]=]
 function PublicMethods:GetTrackedInstances(): { Instance }
 	local priv = Private[self]
 	local result: { Instance } = {}
@@ -2640,6 +4122,28 @@ function PublicMethods:GetTrackedInstances(): { Instance }
 	return result
 end
 
+--[=[
+	Returns instances that sandbox code created while instance tracking is on.
+
+	```lua
+	local Sandbox = LewaBox.New({
+		env = { Instance = Instance },
+		trackInstances = true,
+	})
+	Sandbox:PcallString([[
+		local part = Instance.new("Part")
+		part.Name = "SandboxPart"
+	]])
+
+	local created = Sandbox:GetCreatedInstances()
+	print(#created) -- 1
+	print(created[1].Name) -- SandboxPart
+	Sandbox:CleanupInstances()
+	```
+
+	@return { Instance } -- Array of created instances.
+	@within Sandbox
+]=]
 function PublicMethods:GetCreatedInstances(): { Instance }
 	local priv = Private[self]
 	local result: { Instance } = {}
@@ -2649,6 +4153,23 @@ function PublicMethods:GetCreatedInstances(): { Instance }
 	return result
 end
 
+--[=[
+	Calls `Destroy()` on every created instance, then clears the created and accessed instance lists.
+
+	```lua
+	local Sandbox = LewaBox.New({
+		env = { Instance = Instance },
+		trackInstances = true,
+	})
+	Sandbox:PcallString([[
+		Instance.new("Part")
+	]])
+
+	Sandbox:CleanupInstances()
+	print(#Sandbox:GetCreatedInstances()) -- 0
+	```
+	@within Sandbox
+]=]
 function PublicMethods:CleanupInstances(): ()
 	local priv = Private[self]
 	for inst in pairs(priv._createdInstances) do
@@ -2661,16 +4182,52 @@ function PublicMethods:CleanupInstances(): ()
 end
 
 -- Connection Tracking
+--[=[
+	Turns connection tracking on or off. When tracking is on, `RBXScriptConnection` values that sandbox code gets through proxies are recorded.
+
+	```lua
+	local Sandbox = LewaBox.New({ env = { workspace = workspace } })
+	Sandbox:TrackConnections(true)
+	print(Sandbox:IsTrackingConnections()) -- true
+	```
+
+	@param enable boolean -- Turn connection tracking on (`true`) or off (`false`).
+	@within Sandbox
+]=]
 function PublicMethods:TrackConnections(enable: boolean): ()
 	local priv = Private[self]
 	priv._trackConnections = enable
 end
 
+--[=[
+	Returns true when connection tracking is on.
+
+	@return boolean -- Current connection tracking state.
+	@within Sandbox
+]=]
 function PublicMethods:IsTrackingConnections(): boolean
 	local priv = Private[self]
 	return priv._trackConnections
 end
 
+--[=[
+	Returns a table with serializable settings, globals, and filters. Use `LewaBox.Deserialize(state)` to rebuild a sandbox from it. Functions, userdata, threads, and cyclic globals are not saved.
+
+	```lua
+	local Sandbox = LewaBox.New({ tag = "saved", timeoutSeconds = 1 })
+	Sandbox:SetGlobal("score", 10)
+	Sandbox:BlacklistClassName("Part")
+
+	local state = Sandbox:Serialize()
+	local copy = LewaBox.Deserialize(state)
+
+	print(copy:GetTag()) -- saved
+	print(copy:GetGlobal("score")) -- 10
+	```
+
+	@return { [string]: any } -- Serializable sandbox state with format version `1`.
+	@within Sandbox
+]=]
 function PublicMethods:Serialize(): { [string]: any }
 	local priv = Private[self]
 
@@ -2752,6 +4309,26 @@ function PublicMethods:Serialize(): { [string]: any }
 	}
 end
 
+--[=[
+	Returns connections that sandbox code got through proxies while connection tracking is on.
+
+	```lua
+	local Sandbox = LewaBox.New({
+		env = { workspace = workspace },
+		trackConnections = true,
+	})
+	Sandbox:PcallString([[
+		local connection = workspace.ChildAdded:Connect(function() end)
+	]])
+
+	local connections = Sandbox:GetTrackedConnections()
+	print(#connections >= 1) -- true
+	Sandbox:CleanupConnections()
+	```
+
+	@return { RBXScriptConnection } -- Array of tracked connections.
+	@within Sandbox
+]=]
 function PublicMethods:GetTrackedConnections(): { RBXScriptConnection }
 	local priv = Private[self]
 	local result: { RBXScriptConnection } = {}
@@ -2761,6 +4338,23 @@ function PublicMethods:GetTrackedConnections(): { RBXScriptConnection }
 	return result
 end
 
+--[=[
+	Disconnects every tracked connection and clears the tracked connection list.
+
+	```lua
+	local Sandbox = LewaBox.New({
+		env = { workspace = workspace },
+		trackConnections = true,
+	})
+	Sandbox:PcallString([[
+		workspace.ChildAdded:Connect(function() end)
+	]])
+
+	Sandbox:CleanupConnections()
+	print(#Sandbox:GetTrackedConnections()) -- 0
+	```
+	@within Sandbox
+]=]
 function PublicMethods:CleanupConnections(): ()
 	local priv = Private[self]
 	for conn in pairs(priv._trackedConnections) do
@@ -2772,6 +4366,31 @@ function PublicMethods:CleanupConnections(): ()
 end
 
 -- Metamethod Hooks (simplified: store only on real)
+--[=[
+	Installs or replaces a metamethod hook on one instance. The hook gets the original function first, then the access arguments. For `__index`, the arguments are `(object, key)`. For `__newindex`, they are `(object, key, value)`. Hooks run only for values that pass through LewaBox proxies.
+
+	```lua
+	local part = Instance.new("Part")
+	part.Name = "RealName"
+
+	local Sandbox = LewaBox.New()
+	Sandbox:SetGlobal("part", part)
+	Sandbox:HookMetamethod(part, "__index", function(original, object, key)
+		if key == "Name" then
+			return "HiddenName"
+		end
+		return original(object, key)
+	end)
+
+	local ok, value = Sandbox:PcallString("return part.Name")
+	print(ok, value) -- true HiddenName
+	```
+
+	@param instance Instance -- Instance whose metamethod to hook.
+	@param metamethod string -- Metamethod name such as `__index`.
+	@param hook Types.MetamethodHook -- Hook function that receives the original function and access arguments.
+	@within Sandbox
+]=]
 function PublicMethods:HookMetamethod(instance: Instance, metamethod: string, hook: Types.MetamethodHook): ()
 	assert(typeof(instance) == "Instance", "LewaBox: HookMetamethod expects an Instance")
 	assert(type(metamethod) == "string", "LewaBox: HookMetamethod expects a string metamethod name")
@@ -2785,6 +4404,24 @@ function PublicMethods:HookMetamethod(instance: Instance, metamethod: string, ho
 	priv._metamethodHooks[real][metamethod] = hook
 end
 
+--[=[
+	Removes one metamethod hook from an instance.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	local part = Instance.new("Part")
+
+	Sandbox:HookMetamethod(part, "__index", function(original, object, key)
+		return original(object, key)
+	end)
+	Sandbox:UnhookMetamethod(part, "__index")
+	print(Sandbox:GetMetamethodHooks(part)) -- nil
+	```
+
+	@param instance Instance -- Instance to change.
+	@param metamethod string -- Metamethod name to unhook.
+	@within Sandbox
+]=]
 function PublicMethods:UnhookMetamethod(instance: Instance, metamethod: string): ()
 	assert(typeof(instance) == "Instance", "LewaBox: UnhookMetamethod expects an Instance")
 	assert(type(metamethod) == "string", "LewaBox: UnhookMetamethod expects a string metamethod name")
@@ -2799,6 +4436,13 @@ function PublicMethods:UnhookMetamethod(instance: Instance, metamethod: string):
 	end
 end
 
+--[=[
+	Returns the metamethod hooks installed on one instance, or `nil` when the instance has no hooks.
+
+	@param instance Instance -- Instance to inspect.
+	@return { [string]: Types.MetamethodHook }? -- Map of metamethod name to hook, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetMetamethodHooks(instance: Instance): { [string]: Types.MetamethodHook }?
 	assert(typeof(instance) == "Instance", "LewaBox: GetMetamethodHooks expects an Instance")
 	local priv = Private[self]
@@ -2806,6 +4450,12 @@ function PublicMethods:GetMetamethodHooks(instance: Instance): { [string]: Types
 	return priv._metamethodHooks[real]
 end
 
+--[=[
+	Clears metamethod hooks for one instance. Pass `nil` to clear hooks for every instance.
+
+	@param instance Instance? -- Instance to clear, or `nil` to clear all instances.
+	@within Sandbox
+]=]
 function PublicMethods:ClearMetamethodHooks(instance: Instance?): ()
 	local priv = Private[self]
 	if instance then
@@ -2818,6 +4468,24 @@ function PublicMethods:ClearMetamethodHooks(instance: Instance?): ()
 end
 
 -- Datatype Metamethod Hooks (fires for any instance of a given ClassName or class type)
+--[=[
+	Installs or replaces a metamethod hook for a data type. The hook runs for any instance that matches `className` through `IsA`. An instance hook takes priority over a data type hook for the same metamethod.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:HookMetamethodDataType("BasePart", "__index", function(original, object, key)
+		if key == "Name" then
+			return "Protected"
+		end
+		return original(object, key)
+	end)
+	```
+
+	@param className string -- Class name to match with `IsA`.
+	@param metamethod string -- Metamethod name such as `__index`.
+	@param hook Types.MetamethodHook -- Hook function that receives the original function and access arguments.
+	@within Sandbox
+]=]
 function PublicMethods:HookMetamethodDataType(className: string, metamethod: string, hook: Types.MetamethodHook): ()
 	assert(type(className) == "string", "LewaBox: HookMetamethodDataType expects a string className")
 	assert(type(metamethod) == "string", "LewaBox: HookMetamethodDataType expects a string metamethod name")
@@ -2830,12 +4498,31 @@ function PublicMethods:HookMetamethodDataType(className: string, metamethod: str
 	priv._datatypeHooks[className][metamethod] = hook
 end
 
+--[=[
+	Returns the data type metamethod hooks for a class name, or `nil` when no hooks exist for that class.
+
+	@param className string -- Class name to inspect.
+	@return { [string]: Types.MetamethodHook }? -- Map of metamethod name to hook, or `nil`.
+	@within Sandbox
+]=]
 function PublicMethods:GetMetamethodDataTypeHooks(className: string): { [string]: Types.MetamethodHook }?
 	assert(type(className) == "string", "LewaBox: GetMetamethodDataTypeHooks expects a string className")
 	local priv = Private[self]
 	return priv._datatypeHooks[className]
 end
 
+--[=[
+	Removes one data type metamethod hook.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:UnhookMetamethodDataType("BasePart", "__index")
+	```
+
+	@param className string -- Class name to change.
+	@param metamethod string -- Metamethod name to unhook.
+	@within Sandbox
+]=]
 function PublicMethods:UnhookMetamethodDataType(className: string, metamethod: string): ()
 	assert(type(className) == "string", "LewaBox: UnhookMetamethodDataType expects a string className")
 	assert(type(metamethod) == "string", "LewaBox: UnhookMetamethodDataType expects a string metamethod name")
@@ -2849,6 +4536,18 @@ function PublicMethods:UnhookMetamethodDataType(className: string, metamethod: s
 	end
 end
 
+--[=[
+	Clears data type metamethod hooks for one class name. Pass `nil` to clear hooks for every class.
+
+	```lua
+	local Sandbox = LewaBox.New()
+	Sandbox:ClearMetamethodDataTypeHooks("BasePart")
+	Sandbox:ClearMetamethodDataTypeHooks() -- clear all classes
+	```
+
+	@param className string? -- Class name to clear, or `nil` to clear all classes.
+	@within Sandbox
+]=]
 function PublicMethods:ClearMetamethodDataTypeHooks(className: string?): ()
 	local priv = Private[self]
 	if className then
@@ -3022,6 +4721,26 @@ end
 --=====================
 --// EXPOSED CONSTRUCTOR
 --=====================
+--[=[
+	Creates a new Sandbox. `options` is a `SandboxOptions` table; all fields are optional. The constructor builds the environment, applies default restrictions and default redirections, imports the environment, and installs any `metahooks`.
+
+	```lua
+	local LewaBox = require(ReplicatedStorage.LewaBox)
+	local Sandbox = LewaBox.New({
+		tag = "demo",
+		timeoutSeconds = 1,
+	})
+
+	local ok, value = Sandbox:PcallString("return 21 * 2")
+	print(ok, value) -- true 42
+
+	Sandbox:Terminate("done")
+	```
+
+	@param options Types.SandboxOptions? -- Optional settings table. See `SandboxOptions` in the Reference.
+	@return Sandbox -- The new sandbox.
+	@within Sandbox
+]=]
 function Exposed.New(options: Types.SandboxOptions?): Sandbox
 	local opts = options or {}
 
@@ -3219,6 +4938,24 @@ function Exposed.New(options: Types.SandboxOptions?): Sandbox
 	return self
 end
 
+--[=[
+	Rebuilds a Sandbox from a table made by `Sandbox:Serialize()`. The table must have a supported format version; a wrong version raises an error. Deserialize restores settings, filters, globals, patterns, and limits from the table, but not modules, executors, value restrictions, redirections, hooks, or activity history.
+
+	```lua
+	local Sandbox = LewaBox.New({ tag = "saved" })
+	Sandbox:SetGlobal("score", 10)
+
+	local state = Sandbox:Serialize()
+	local copy = LewaBox.Deserialize(state)
+
+	print(copy:GetTag()) -- saved
+	print(copy:GetGlobal("score")) -- 10
+	```
+
+	@param state { [string]: any } -- State table returned by `Serialize()`.
+	@return Sandbox -- Restored sandbox.
+	@within Sandbox
+]=]
 function Exposed.Deserialize(state: { [string]: any }): Sandbox
 	assert(type(state) == "table", "LewaBox: deserialize expects a table")
 	assert(state.version == SERIALIZE_VERSION,

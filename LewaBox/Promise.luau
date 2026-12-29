@@ -48,6 +48,7 @@ end
 	an instance of this object.
 
 	@class Error
+	@ignore
 ]=]
 local Error
 do
@@ -216,6 +217,7 @@ end
 
 	@class Promise
 	@__index prototype
+	@ignore
 ]=]
 local Promise = {
 	Error = Error,
