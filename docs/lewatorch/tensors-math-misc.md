@@ -13,7 +13,7 @@ Read [Tensors](./tensors.md) first. It explains what a tensor is, how shape work
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

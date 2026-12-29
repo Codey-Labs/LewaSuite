@@ -1,1 +1,1 @@
-return require(game.Workspace.LewaTorch.Graph["Validation"])
+return require(script.Parent.Parent.Graph["Validation"])

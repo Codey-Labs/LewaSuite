@@ -19,7 +19,7 @@ You do not need to know probability theory before reading this page. Every term 
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

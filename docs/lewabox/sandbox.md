@@ -9,8 +9,7 @@ A [Sandbox](/api/Sandbox) runs Luau code with a controlled environment. Each san
 Create one with `LewaBox.New(options?)`. Read [Getting Started](./getting-started.md) for the full option list.
 
 ```lua
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LewaBox = require(ReplicatedStorage.LewaBox)
+local LewaBox = require(path.to.LewaBox)
 
 local Sandbox = LewaBox.New({
 	tag = "my-sandbox",

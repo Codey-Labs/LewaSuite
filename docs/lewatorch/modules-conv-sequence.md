@@ -13,7 +13,7 @@ Read [Modules](./modules.md) first for the base `Module` methods: `module(input)
 Every example assumes these lines at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Modules = LewaTorch.Modules
 ```
 

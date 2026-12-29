@@ -11,7 +11,7 @@ This page covers the tensor methods that work with angles, rounding, limits, and
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 Every example also assumes a basic tensor input made with `LewaTorch.tensor({ ... })`, which is explained in [Tensors](./tensors.md).

@@ -13,7 +13,7 @@ If you are new to tensors, read [Tensors](./tensors.md) and [Reductions and Stat
 Every example on this page assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

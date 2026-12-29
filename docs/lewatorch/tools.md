@@ -13,7 +13,7 @@ You do not need machine-learning knowledge to read this page. It explains each t
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::
@@ -34,7 +34,7 @@ The verification examples also require one extra module path, shown in their own
 | Clear caches and read memory counters | `LewaTorch.debug` | [Debug memory tools](#debug-memory-tools) |
 | Add your own number-level operation | `LewaTorch.RegisterKernel` | [Custom kernels](#custom-kernels) |
 | Cache a function of tensors | `LewaTorch.Graph` | [Compiled graphs](#compiled-graphs) |
-| Run the library self-check suite | `require(workspace.LewaTorch.Verification)` | [Verification suite](#verification-suite) |
+| Run the library self-check suite | `require(path.to.LewaTorch.Verification)` | [Verification suite](#verification-suite) |
 
 `LewaTorch.Diagnostics.Metrics` is the same table as `LewaTorch.NN.Metrics`. It is a shortcut for code that imports one diagnostics namespace. The metric functions are documented in [Metrics and initializers](./nn-metrics-init.md).
 
@@ -1679,7 +1679,7 @@ It returns a table with these fields:
 Calling `Run()` while another run is active raises `Verification.Run is already active`.
 
 ```lua
-local Verification = require(workspace.LewaTorch.Verification)
+local Verification = require(path.to.LewaTorch.Verification)
 local result = Verification.Run() -- prints a [suite:run] summary line
 
 print(result.passed >= 0, type(result.failures)) -- true table
@@ -1714,7 +1714,7 @@ Verification.Bench() -> {[string]: number}
 It returns a table that maps each workload name to its best time in milliseconds. The workload keys are `storeFlat`, `cross`, `cdist`, `pool2d`, and `kron`.
 
 ```lua
-local Verification = require(workspace.LewaTorch.Verification)
+local Verification = require(path.to.LewaTorch.Verification)
 local times = Verification.Bench() -- prints five [bench] lines
 
 print(type(times.pool2d)) -- number
@@ -1739,7 +1739,7 @@ Verification.ClearAccumulators() -> number
 ```
 
 ```lua
-local Verification = require(workspace.LewaTorch.Verification)
+local Verification = require(path.to.LewaTorch.Verification)
 local removed = Verification.ClearAccumulators()
 print(type(removed)) -- number
 ```
@@ -1768,7 +1768,7 @@ VerificationAPI.Run(kit) -> number
 ```
 
 ```lua
-local VerificationAPI = require(workspace.LewaTorch.VerificationAPI)
+local VerificationAPI = require(path.to.LewaTorch.VerificationAPI)
 print(type(VerificationAPI.Run)) -- function
 ```
 
@@ -1787,7 +1787,7 @@ print(type(VerificationAPI.Run)) -- function
 
 ## Combine the methods
 
-The sections above show each tool on its own. These recipes mix them into small full examples. Every recipe assumes `local LewaTorch = require(workspace.LewaTorch)`.
+The sections above show each tool on its own. These recipes mix them into small full examples. Every recipe assumes `local LewaTorch = require(path.to.LewaTorch)`.
 
 ### Check a computation in a test
 

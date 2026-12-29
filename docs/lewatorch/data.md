@@ -13,7 +13,7 @@ You only need basic Lua/Luau to read this page. You do not need to know machine 
 Examples assume this line at the top of your script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

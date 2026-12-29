@@ -81,7 +81,7 @@ After many rounds, the parameters give better predictions.
 ## Requirements
 
 - A Roblox place with Luau enabled. LewaTorch runs in Studio, in live servers, and in local Luau test harnesses that support Roblox instances.
-- The `LewaTorch` module tree from the release, placed at `Workspace.LewaTorch`. LewaTorch modules import their siblings with relative paths such as `script.Parent` and `script.init`.
+- The `LewaTorch` module tree from the release. LewaTorch modules import their siblings with relative paths such as `script.Parent` and `script.init`.
 - No third-party packages. The library uses its own tensor storage, kernels, RNG, `Flux.Promise`, and the Luau standard library.
 - Tensors live on CPU. `Enums.Device` contains `CPU`, `Auto`, `CUDA`, and `GPU`, but tensor computation runs in Luau on CPU.
 
@@ -89,22 +89,14 @@ After many rounds, the parameters give better predictions.
 
 Get LewaTorch from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaTorch.rbxm`.
 
-In Roblox Studio, right-click `Workspace`, click **Insert from File...**, and select `LewaTorch.rbxm`. Make sure the imported root is at `Workspace.LewaTorch`.
-
-### Keep the root at Workspace.LewaTorch
-
-:::warning[Keep the root path]
-
-Keep the root at `Workspace.LewaTorch`. Some modules find each other through `script.Parent` and `script.init`. Some older modules also use the `Workspace.LewaTorch` path directly. Moving only the root to another service breaks those paths.
-
-:::
+Roblox Studio imports `LewaTorch.rbxm` with **Insert from File...**.
 
 ## Require the module
 
 Require the root table once and pass it to the scripts that need it:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 print(LewaTorch.Version) -- 6.0.0
 ```
 
@@ -347,7 +339,7 @@ print(table.concat(model:state_names(), " ")) -- bias weight
 A training step has five phases: clear gradients, compute predictions, compute loss, run backward, and update parameters.
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 
 LewaTorch.seed(42)
 
@@ -476,7 +468,7 @@ Per-tensor configuration lives in `TensorConfig`. Use `tensor:set_config` and `t
 | `LewaTorch(tensor)` raises a data error | `LewaTorch(...)` takes a number or a table, not a tensor. | Copy the tensor with `tensor()` or `tensor:clone()`. |
 | Calling a tensor with an argument raises `takes no arguments` | `x()` makes a copy and takes no arguments. | Call `x()` with no arguments, or use `x:clone()`. |
 | Random results change between runs | No seed was set. | Call `LewaTorch.seed(seed)` once at the start. |
-| `require` fails for a sibling module | A file is missing or the root is at the wrong path. | Use `LewaTorch.rbxm` from the Releases page, and keep the root at `Workspace.LewaTorch`. |
+| `require` fails for a sibling module | A file is missing from the module tree, or the require path is wrong. | Use `LewaTorch.rbxm` from the Releases page and check the require path. |
 
 ## Module exports
 

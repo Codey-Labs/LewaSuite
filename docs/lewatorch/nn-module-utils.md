@@ -18,7 +18,7 @@ You do not need to know machine learning to read this page. Every new word is ex
 Every example assumes these lines at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local NN = LewaTorch.NN
 local Modules = LewaTorch.Modules
 ```

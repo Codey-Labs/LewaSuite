@@ -41,7 +41,7 @@ Public API type rule: every exposed function, method, constructor, callback and 
 
 ## 1. Root module (`LewaTorch`)
 
-All functions in this section are fields of the table returned by `require(workspace.LewaTorch)`.
+All functions in this section are fields of the table returned by `require(path.to.LewaTorch)`.
 
 ### 1.1 Tensor creation
 

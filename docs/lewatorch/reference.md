@@ -1167,11 +1167,11 @@ Each group has its own beginner guide: [Root math helpers](./namespaces-root-mat
 ## Verification
 
 ```lua
-local Verification = require(workspace.LewaTorch.Verification)
+local Verification = require(path.to.LewaTorch.Verification)
 local result = Verification.Run()
 -- result: { passed, failed, failures, claims, covered, uncovered, detached, backfail }
 
-local LewaTorchAPI = require(workspace.LewaTorch.VerificationAPI)
+local LewaTorchAPI = require(path.to.LewaTorch.VerificationAPI)
 LewaTorchAPI.Run(kit)       -- returns total pin count
 ```
 

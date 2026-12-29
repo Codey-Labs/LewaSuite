@@ -9,7 +9,7 @@ This page lists the public LewaBox enums, options, data shapes, and method index
 ## Module exports
 
 ```lua
-local LewaBox = require(ReplicatedStorage.LewaBox)
+local LewaBox = require(path.to.LewaBox)
 
 LewaBox.New(options?)       -- returns a Sandbox
 LewaBox.Deserialize(state)  -- returns a Sandbox

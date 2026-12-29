@@ -13,7 +13,7 @@ You need only basic Lua/Luau for this page. Words such as tensor, shape, and dty
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

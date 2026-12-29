@@ -15,7 +15,7 @@ Read [Tensors](./tensors.md) first if you do not know what a tensor, a shape, or
 Every example assumes this line at the top of your script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

@@ -1,1 +1,1 @@
-return require(game.Workspace.LewaTorch.Kernels["Registry"])
+return require(script.Parent.Parent.Kernels["Registry"])

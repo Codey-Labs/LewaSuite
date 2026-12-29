@@ -17,7 +17,7 @@ You should read [Tensors](./tensors.md) first, or at least know how to make a te
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

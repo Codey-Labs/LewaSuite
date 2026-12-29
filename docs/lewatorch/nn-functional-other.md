@@ -13,7 +13,7 @@ Read [Neural Network Functions](./nn.md) first if terms such as tensor, shape, o
 Every example on this page assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

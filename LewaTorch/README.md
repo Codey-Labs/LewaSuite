@@ -41,23 +41,20 @@ Documentation:
 
 Get LewaTorch from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaTorch.rbxm`.
 
-In Roblox Studio, right-click `Workspace`, click **Insert from File...**, and select `LewaTorch.rbxm`. Make sure the imported root is at `Workspace.LewaTorch`.
+Roblox Studio imports `LewaTorch.rbxm` with **Insert from File...**.
 
 Then require the root:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
-Modules find each other with `script.Parent` and `script.init`, so keep the names and
-nesting exact. Keep the tree at `Workspace.LewaTorch`: the examples assume that path, and
-a few older modules (`Graphs/*`, `Kernel/*`, `Serialization/Version.luau`) require
-`game.Workspace.LewaTorch` directly.
+Modules find each other with `script.Parent` and `script.init`.
 
 ## Quick start
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 
 -- Seed first: model construction and random ops become reproducible.
 LewaTorch.seed(42)
@@ -97,7 +94,7 @@ For non-Float32 tensors pass a dtype, for example
 The verification suite runs inside a Roblox place:
 
 ```lua
-local Verification = require(workspace.LewaTorch.Verification)
+local Verification = require(path.to.LewaTorch.Verification)
 local result = Verification.Run()
 print(result.passed, "passed,", result.failed, "failed")
 ```

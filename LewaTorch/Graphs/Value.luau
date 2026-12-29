@@ -1,1 +1,1 @@
-return require(game.Workspace.LewaTorch.Graph["Value"])
+return require(script.Parent.Parent.Graph["Value"])

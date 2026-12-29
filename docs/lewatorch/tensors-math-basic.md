@@ -11,7 +11,7 @@ This page explains the basic math methods on a tensor. A tensor is a grid of num
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

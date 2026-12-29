@@ -15,7 +15,7 @@ You do not need to know neural networks to read this page. A tensor is a grid of
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

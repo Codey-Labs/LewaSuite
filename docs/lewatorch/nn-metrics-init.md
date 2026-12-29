@@ -16,7 +16,7 @@ Before you read this page, learn how to build a tensor from a table in [Tensors]
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

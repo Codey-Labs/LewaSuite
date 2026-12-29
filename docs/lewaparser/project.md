@@ -11,7 +11,7 @@ description: "Parse many files, resolve require edges, query dependency graphs, 
 Pass an array of `{ id, source }` records or a map of id to source. `Project.new(files, options?)` parses every file and builds the edges immediately.
 
 ```lua
-local LewaParser = require(ReplicatedStorage.LewaParser)
+local LewaParser = require(path.to.LewaParser)
 
 local project = LewaParser.Project.new({
 	Main = [[

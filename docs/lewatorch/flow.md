@@ -13,7 +13,7 @@ A FlowTensor keeps the same tensor idea as a normal tensor: a grid of elements w
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Flow = LewaTorch.Flow
 ```
 

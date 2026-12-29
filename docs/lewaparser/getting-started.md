@@ -10,13 +10,12 @@ LewaParser parses Luau source into a tree with node locations, scopes, and varia
 
 Get LewaParser from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaParser.rbxm`.
 
-In Roblox Studio, right-click `ReplicatedStorage`, click **Insert from File...**, and select `LewaParser.rbxm`. Keep its name as `LewaParser`.
+Roblox Studio imports `LewaParser.rbxm` with **Insert from File...**.
 
 Then require it:
 
 ```lua
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LewaParser = require(ReplicatedStorage.LewaParser)
+local LewaParser = require(path.to.LewaParser)
 ```
 
 ## Module exports

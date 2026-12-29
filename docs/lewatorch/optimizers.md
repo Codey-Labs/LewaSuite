@@ -13,7 +13,7 @@ All optimizers and schedulers live in `LewaTorch.NN.Optimizers`.
 Every example assumes these two lines at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Optimizers = LewaTorch.NN.Optimizers
 ```
 

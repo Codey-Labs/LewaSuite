@@ -11,7 +11,7 @@ This page documents the `LewaTorch.NN.Functional` functions that make dense (lin
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

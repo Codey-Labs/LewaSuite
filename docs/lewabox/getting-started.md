@@ -12,13 +12,12 @@ The public API is the [Sandbox](/api/Sandbox) class. Create a sandbox with `Lewa
 
 Get LewaBox from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaBox.rbxm`.
 
-In Roblox Studio, right-click `ReplicatedStorage`, click **Insert from File...**, and select `LewaBox.rbxm`. Keep its name as `LewaBox`.
+Roblox Studio imports `LewaBox.rbxm` with **Insert from File...**.
 
 Then require it from a script:
 
 ```lua
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local LewaBox = require(ReplicatedStorage.LewaBox)
+local LewaBox = require(path.to.LewaBox)
 ```
 
 ## Module exports

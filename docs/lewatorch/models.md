@@ -17,7 +17,7 @@ description: "Use LewaTorch built-in models: the byte tokenizer, language models
 Every example on this page assumes this line at the top of your script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

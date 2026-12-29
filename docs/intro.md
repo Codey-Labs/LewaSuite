@@ -17,27 +17,23 @@ LewaSuite is a collection of Luau utility modules for Roblox. It has three syste
 
 Get LewaSuite from the [GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download the files you need.
 
-| Module | Release file | Roblox location |
-| --- | --- | --- |
-| LewaBox | `LewaBox.rbxm` | `ReplicatedStorage.LewaBox` |
-| LewaParser | `LewaParser.rbxm` | `ReplicatedStorage.LewaParser` |
-| LewaTorch | `LewaTorch.rbxm` | `Workspace.LewaTorch` |
+| Module | Release file |
+| --- | --- |
+| LewaBox | `LewaBox.rbxm` |
+| LewaParser | `LewaParser.rbxm` |
+| LewaTorch | `LewaTorch.rbxm` |
 
 The release also includes `Suite-1.zip`, which has all three modules.
 
-In Roblox Studio, right-click the target service in the Explorer, click **Insert from File...**, and select the `.rbxm` file. Keep the installed names shown in the table. See [LewaTorch Getting Started](./lewatorch/getting-started.md#install-in-roblox-studio).
+Roblox Studio imports a `.rbxm` file with **Insert from File...**. See [LewaTorch Getting Started](./lewatorch/getting-started.md#install-in-roblox-studio).
 
 Then require the modules:
 
 ```lua
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local LewaBox = require(ReplicatedStorage.LewaBox)
-local LewaParser = require(ReplicatedStorage.LewaParser)
-local LewaTorch = require(workspace.LewaTorch)
+local LewaBox = require(path.to.LewaBox)
+local LewaParser = require(path.to.LewaParser)
+local LewaTorch = require(path.to.LewaTorch)
 ```
-
-Keep the LewaTorch tree at `Workspace.LewaTorch`. Its modules find each other through `script.Parent`, and some older modules use that exact path.
 
 ## Quick example
 

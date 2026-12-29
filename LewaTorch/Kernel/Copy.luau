@@ -1,1 +1,1 @@
-return require(game.Workspace.LewaTorch.Kernels["Copy"])
+return require(script.Parent.Parent.Kernels["Copy"])

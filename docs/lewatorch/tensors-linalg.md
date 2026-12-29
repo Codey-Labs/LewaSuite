@@ -13,7 +13,7 @@ Read [Tensors](./tensors.md) first. You need to know what a tensor is, what a sh
 Every example assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

@@ -15,7 +15,7 @@ This page covers the base `Module` class, the containers that group modules, and
 Every example on this page assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::
@@ -1643,7 +1643,7 @@ This section combines the methods above. Each example is a complete script body.
 ### Custom module with a parameter and a buffer
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Module = LewaTorch.Module
 
 local ScaledSum = Module.Extend()
@@ -1677,7 +1677,7 @@ print(layer:state_names()[1], layer:state_names()[2]) -- calls weight
 ### Freeze one child and check it
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Modules = LewaTorch.Modules
 
 local model = Modules.Sequential.new({
@@ -1695,7 +1695,7 @@ print(model:get_submodule("3"):parameters()[1].requires_grad) -- true
 ### Save and load a model state dict
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Modules = LewaTorch.Modules
 
 local function buildModel()
@@ -1719,7 +1719,7 @@ print(copy(LewaTorch.tensor({ { 1, 2 } })).ndim) -- 2
 ### Switch modes around validation
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Modules = LewaTorch.Modules
 
 local model = Modules.Sequential.new({

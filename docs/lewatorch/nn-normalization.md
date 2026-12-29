@@ -11,7 +11,7 @@ This page covers the normalization functions in `LewaTorch.NN`. You do not need 
 Every example on this page assumes this line at the top of the script:
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 ```
 
 :::

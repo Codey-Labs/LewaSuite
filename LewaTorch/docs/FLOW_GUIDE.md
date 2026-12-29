@@ -35,7 +35,7 @@ main LewaTorch autograd graph. Ops on FlowTensors run on the element array (your
 ## 2. Where it lives
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Flow = LewaTorch.Flow          -- the module
 ```
 
@@ -55,7 +55,7 @@ local Flow = require(script.Parent.Flow.Flow)
 ## 3. Quick start
 
 ```lua
-local LewaTorch = require(workspace.LewaTorch)
+local LewaTorch = require(path.to.LewaTorch)
 local Flow = LewaTorch.Flow
 
 local F = Flow.New("numbers", {

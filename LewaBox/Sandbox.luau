@@ -4725,7 +4725,7 @@ end
 	Creates a new Sandbox. `options` is a `SandboxOptions` table; all fields are optional. The constructor builds the environment, applies default restrictions and default redirections, imports the environment, and installs any `metahooks`.
 
 	```lua
-	local LewaBox = require(ReplicatedStorage.LewaBox)
+	local LewaBox = require(path.to.LewaBox)
 	local Sandbox = LewaBox.New({
 		tag = "demo",
 		timeoutSeconds = 1,
