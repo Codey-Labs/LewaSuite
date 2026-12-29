@@ -81,70 +81,23 @@ After many rounds, the parameters give better predictions.
 ## Requirements
 
 - A Roblox place with Luau enabled. LewaTorch runs in Studio, in live servers, and in local Luau test harnesses that support Roblox instances.
-- A `ModuleScript` tree that keeps the file layout described below. LewaTorch modules import their siblings with relative paths such as `script.Parent` and `script.init`.
+- The `LewaTorch` module tree from the release, placed at `Workspace.LewaTorch`. LewaTorch modules import their siblings with relative paths such as `script.Parent` and `script.init`.
 - No third-party packages. The library uses its own tensor storage, kernels, RNG, `Flux.Promise`, and the Luau standard library.
 - Tensors live on CPU. `Enums.Device` contains `CPU`, `Auto`, `CUDA`, and `GPU`, but tensor computation runs in Luau on CPU.
 
 ## Install in Roblox Studio
 
-LewaTorch is a tree of `ModuleScript` instances. Build it under `Workspace.LewaTorch` and keep the same names and parent-child relations as the source files.
+Get LewaTorch from the [LewaSuite GitHub repository](https://github.com/Codey-Labs/LewaSuite). Open the [Releases page](https://github.com/Codey-Labs/LewaSuite/releases) and download `LewaTorch.rbxm`.
 
-1. Create a `ModuleScript` called `LewaTorch` at `Workspace.LewaTorch`. Put the contents of `LewaTorch.luau` in its `Source`.
-2. Add the root `init.luau` file as a child `ModuleScript` called `init` under `Workspace.LewaTorch`.
-3. Add the rest of the source tree under the root. Follow the mapping rule below for every file and folder.
-4. Require the root module with `require(workspace.LewaTorch)`.
-
-The mapping rule has three parts:
-
-- A file `Name.luau` becomes a `ModuleScript` called `Name`.
-- A folder `Name` becomes a `Folder` called `Name`.
-- When a file and a folder share a base name, such as `Flux.luau` with `Flux/` or `Utils.luau` with `Utils/`, the folder contents become children of the `ModuleScript`, not children of a separate `Folder`.
-
-For example, the source file `Core/Tensor/Tensor.luau` becomes the `ModuleScript` at `Workspace.LewaTorch.Core.Tensor.Tensor`. The source file `Core/Tensor/init.luau` becomes the `ModuleScript` at `Workspace.LewaTorch.Core.Tensor.init`.
+In Roblox Studio, right-click `Workspace`, click **Insert from File...**, and select `LewaTorch.rbxm`. Make sure the imported root is at `Workspace.LewaTorch`.
 
 ### Keep the root at Workspace.LewaTorch
 
 :::warning[Keep the root path]
 
-Keep the root at `Workspace.LewaTorch`. Some modules find each other through `script.Parent` and `script.init`. Some legacy modules also use the `Workspace.LewaTorch` path directly. Moving only the root to another service breaks those paths.
+Keep the root at `Workspace.LewaTorch`. Some modules find each other through `script.Parent` and `script.init`. Some older modules also use the `Workspace.LewaTorch` path directly. Moving only the root to another service breaks those paths.
 
 :::
-
-If you keep the root at `Workspace.LewaTorch`, you can put it in a folder or a model as long as the full path from `Workspace` still matches and the direct `Workspace.LewaTorch` lookup succeeds. The safest setup is the exact path `Workspace.LewaTorch`.
-
-### Check the tree after import
-
-A partial tree shows up as a require error for a missing sibling. Check these paths first:
-
-| Source file | Roblox path |
-| --- | --- |
-| `init.luau` at the root | `Workspace.LewaTorch.init` |
-| `Types.luau` | `Workspace.LewaTorch.Types` |
-| `Core/Tensor/Tensor.luau` | `Workspace.LewaTorch.Core.Tensor.Tensor` |
-| `NN/init.luau` | `Workspace.LewaTorch.NN.init` |
-| `Modules/init.luau` | `Workspace.LewaTorch.Modules.init` |
-| `Flux/init.luau` and `Flux/Promise.luau` | `Workspace.LewaTorch.Flux.init` and `.Promise` |
-
-## Install with Rojo
-
-With Rojo, sync the `LewaTorch` source directory into `Workspace.LewaTorch` with the same mapping rule. Rojo maps a directory with an `init.luau` file to a `ModuleScript` and maps the other `.luau` files to child `ModuleScript`s.
-
-A minimal `default.project.json` can look like this:
-
-```json
-{
-  "name": "LewaDemo",
-  "tree": {
-    "$className": "DataModel",
-    "Workspace": {
-      "$className": "Workspace",
-      "$path": "src/workspace"
-    }
-  }
-}
-```
-
-Put the `LewaTorch` source folder at `src/workspace/LewaTorch`. Then `require(workspace.LewaTorch)` resolves to the root `init.luau` module. If your project uses a different layout, keep the same tree rules and check the resulting paths in Studio.
 
 ## Require the module
 
@@ -523,7 +476,7 @@ Per-tensor configuration lives in `TensorConfig`. Use `tensor:set_config` and `t
 | `LewaTorch(tensor)` raises a data error | `LewaTorch(...)` takes a number or a table, not a tensor. | Copy the tensor with `tensor()` or `tensor:clone()`. |
 | Calling a tensor with an argument raises `takes no arguments` | `x()` makes a copy and takes no arguments. | Call `x()` with no arguments, or use `x:clone()`. |
 | Random results change between runs | No seed was set. | Call `LewaTorch.seed(seed)` once at the start. |
-| `require` fails for a sibling module | The ModuleScript tree does not match the source tree. | Check the file-and-folder mapping rule and keep the root at `Workspace.LewaTorch`. |
+| `require` fails for a sibling module | A file is missing or the root is at the wrong path. | Use `LewaTorch.rbxm` from the Releases page, and keep the root at `Workspace.LewaTorch`. |
 
 ## Module exports
 
