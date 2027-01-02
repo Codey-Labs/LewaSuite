@@ -42,6 +42,19 @@ const sidebars = {
 				},
 				{
 					type: "category",
+					label: "LewaSchema",
+					collapsed: false,
+					items: [
+						"lewaschema/getting-started",
+						"lewaschema/common",
+						"lewaschema/core",
+						"lewaschema/tables",
+						"lewaschema/roblox",
+						"lewaschema/release-notes",
+					],
+				},
+				{
+					type: "category",
 					label: "LewaTorch",
 					collapsed: false,
 					items: [

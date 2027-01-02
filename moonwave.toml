@@ -31,6 +31,10 @@ title = "LewaParser"
 description = "Parse, edit, lint and analyze Luau code, including multi-file project graphs."
 
 [[home.features]]
+title = "LewaSchema"
+description = "Validate objects, arrays, strings, numbers, Roblox values, and versioned data with chainable schemas and clear issue paths."
+
+[[home.features]]
 title = "LewaTorch"
 description = "Build and train neural networks in Luau with tensors, autograd, modules, optimizers, data loaders, models, Flow tensors, and PyTorch-style namespaces."
 

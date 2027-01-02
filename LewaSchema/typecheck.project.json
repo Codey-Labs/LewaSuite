@@ -1,0 +1,14 @@
+{
+	"name": "LewaSchemaTypecheck",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"LewaSchema": {
+				"$path": "src"
+			},
+			"LewaSchemaStudioTest": {
+				"$path": "tests/studio/test_roblox.luau"
+			}
+		}
+	}
+}

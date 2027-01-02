@@ -1,0 +1,45 @@
+name: Finalize LewaSchema
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/finalize-lewaschema.yml
+
+permissions:
+  contents: write
+
+jobs:
+  finalize:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Write Compile.luau and LewaSchema.rbxm
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          blob() {
+            curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/git/blobs/$1" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["content"].replace("\n",""))'
+          }
+          mkdir -p LewaSchema/src/Support
+          blob 50cb7d1050e522c6ea56697da208f63aaa67043c | tr -d '\n' | base64 -d | gzip -dc > LewaSchema/src/Support/Compile.luau
+          { blob 6fc3168e72b523d6ba84892e265f6e0cbb8ebfed; blob bc4c0d4b604d3bb0ef618ebc943943b6cffc832b; blob 6ac4290f4060dffb126f9d658942a8c8dbed9214; blob 06c8146d20f4ce3cea59c5d4f8ebbe6f96b508a4; } | tr -d '\n' | base64 -d | gzip -dc > LewaSchema/LewaSchema.rbxm
+          test "$(git hash-object LewaSchema/src/Support/Compile.luau)" = "74f47238955cdd8753d6e6778e414bbc4d5cb4cb"
+          test "$(git hash-object LewaSchema/LewaSchema.rbxm)" = "194cba71d4615138794c2ebc6881f711ee514ea0"
+      - name: Commit files and remove this workflow
+        run: |
+          set -euo pipefail
+          rm .github/workflows/finalize-lewaschema.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Add compiled LewaSchema source and model"
+          git push
