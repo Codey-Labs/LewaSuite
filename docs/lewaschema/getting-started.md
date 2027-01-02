@@ -12,10 +12,16 @@ Get LewaSchema from the [LewaSuite GitHub repository](https://github.com/NoL-Cod
 
 Roblox Studio imports `LewaSchema.rbxm` with **Insert from File...**. Place the imported `LewaSchema` ModuleScript in `ReplicatedStorage`.
 
-In Lune or a Luau project, use the [`src`](https://github.com/NoL-Coder/LewaSuite/tree/main/LewaSchema/src) folder as `LewaSchema` and require it:
+In a Luau project that provides `script` and Roblox-style `require`, use the [`src`](https://github.com/NoL-Coder/LewaSuite/tree/main/LewaSchema/src) folder as `LewaSchema` and require it:
 
 ```lua
 local LewaSchema = require(path.to.LewaSchema)
+```
+
+Lune does not provide `script` or Roblox-style `require`, so `require("./src")` does not load there. The Lune test suite loads `src` through [`tests/harness.luau`](https://github.com/NoL-Coder/LewaSuite/blob/main/LewaSchema/tests/harness.luau). To try it in Lune, run a test from the `LewaSchema` folder:
+
+```sh
+lune run tests/test_core.luau
 ```
 
 ## Quick start

@@ -8,13 +8,13 @@ description: "LewaSchema 1.0.0 release notes: features, performance, checks, and
 
 First release of LewaSchema.
 
-Roblox Studio imports LewaSchema.rbxm with **Insert from File...**. Put the imported `LewaSchema` ModuleScript in `ReplicatedStorage`. In Lune or Luau projects, require the `src` folder as `path.to.LewaSchema`.
+Roblox Studio imports LewaSchema.rbxm with **Insert from File...**. Put the imported `LewaSchema` ModuleScript in `ReplicatedStorage`. In Luau projects with Roblox-style `require`, require the `src` folder as `path.to.LewaSchema`. In Lune, load `src` through `tests/harness.luau`.
 
 ## Added
 
 - Chainable schema objects. Every chain method returns a new frozen schema and leaves the old schema unchanged.
 - `:Validate(value)` returns `{ OK = true, Value }` or `{ OK = false, Issues }`. `:IsValid(value)` returns a boolean, stops at the first error, and makes no issue tables.
-- Issue `Path`, `Code`, and `Message` values with nested Object fields, Array indexes, and Dictionary keys. `Code` is a unique symbol from `LewaSchema.Enums.Codes` (for example `LewaSchema.Enums.Codes.TooSmall`), not a string. `tostring(code)` returns `"LewaSchema.Codes."` plus the code name. All 19 issue codes from the plan are emitted by the documented checks. `LewaSchema.Enums` is a frozen static table with `Codes`.
+- Issue `Path`, `Code`, and `Message` values with nested Object fields, Array indexes, and Dictionary keys. `Code` is a unique symbol from `LewaSchema.Enums.Codes` (for example `LewaSchema.Enums.Codes.TooSmall`), not a string. `tostring(code)` returns `"LewaSchema.Codes."` plus the code name. All 19 issue codes are emitted by the documented checks. `LewaSchema.Enums` is a frozen static table with `Codes`.
 - Common methods: `:nullable()`, `:default(value)`, `:refine(fn, message?)`, `:message(text)`, `:describe(text)`, `:Validate(value)`, and `:IsValid(value)`.
 - Core and Luau types: `String`, `Number`, `Integer`, `Boolean`, `Any`, `Nil`, `Func`, `Thread`, `Literal`, `Choice`, `Buffer`, and `DataType`.
 - String checks: `:min`, `:max`, `:length`, `:pattern`, `:startsWith`, `:endsWith`, `:contains`, `:ascii`, `:email`, `:url`, and `:uuid`.
