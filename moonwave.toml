@@ -27,6 +27,10 @@ title = "LewaBox"
 description = "Run untrusted Luau code in a sandbox with filtering, restrictions, redirections, limits and tracking."
 
 [[home.features]]
+title = "LewaHTTP"
+description = "Send HTTP requests with sessions, cookie jars, auth helpers, a GET cache with ETag checks, retries, a rate limiter, signals, and promises."
+
+[[home.features]]
 title = "LewaParser"
 description = "Parse, edit, lint and analyze Luau code, including multi-file project graphs."
 

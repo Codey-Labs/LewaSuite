@@ -1,0 +1,39 @@
+name: Add LewaHTTP Promise
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  add:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Write LewaHTTP/src/Promise.luau
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          text = Path("LewaBox/Promise.luau").read_text(encoding="utf-8")
+          text = text.replace("\t@ignore\n", "")
+          out = "--!strict\n--!optimize 2\n\n" + text
+          marker = "\nreturn Promise\n"
+          if not out.endswith(marker):
+              raise SystemExit("unexpected Promise tail")
+          out = out[: -len(marker)] + "\nexport type Promise = typeof(Promise.new())\n\nreturn Promise\n"
+          Path("LewaHTTP/src/Promise.luau").write_text(out, encoding="utf-8")
+          PY
+          test "$(git hash-object LewaHTTP/src/Promise.luau)" = "645a40e8194eeab347d89428b4a32a09635ab114"
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add LewaHTTP/src/Promise.luau
+          git rm -q .github/workflows/add-lewahttp-promise.yml
+          git commit -m "Add bundled LewaHTTP Promise module"
+          git push

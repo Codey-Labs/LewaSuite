@@ -1,0 +1,14 @@
+{
+	"name": "LewaHTTPTypecheck",
+	"tree": {
+		"$className": "DataModel",
+		"ReplicatedStorage": {
+			"LewaHTTP": {
+				"$path": "src"
+			},
+			"LewaHTTPStudioTest": {
+				"$path": "tests/test_all_studio.luau"
+			}
+		}
+	}
+}

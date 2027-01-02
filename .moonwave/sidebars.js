@@ -26,6 +26,28 @@ const sidebars = {
 				},
 				{
 					type: "category",
+					label: "LewaHTTP",
+					collapsed: false,
+					items: [
+						"lewahttp/getting-started",
+						"lewahttp/config",
+						"lewahttp/requests",
+						"lewahttp/options",
+						"lewahttp/responses",
+						"lewahttp/enums",
+						"lewahttp/cookies",
+						"lewahttp/cache",
+						"lewahttp/retries",
+						"lewahttp/limits",
+						"lewahttp/signals",
+						"lewahttp/promises",
+						"lewahttp/mock",
+						"lewahttp/reference",
+						"lewahttp/release-notes",
+					],
+				},
+				{
+					type: "category",
 					label: "LewaParser",
 					collapsed: false,
 					items: [
