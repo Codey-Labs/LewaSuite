@@ -27,7 +27,7 @@ jobs:
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$REPO/git/blobs/$1" \
-              | python3 -c 'import json,sys; print(json.load(sys.stdin)["content"].replace("\n",""))'
+              | python3 -c 'import base64,json,sys; sys.stdout.write(base64.b64decode(json.load(sys.stdin)["content"]).decode())'
           }
           mkdir -p LewaSchema/src/Support
           blob 50cb7d1050e522c6ea56697da208f63aaa67043c | tr -d '\n' | base64 -d | gzip -dc > LewaSchema/src/Support/Compile.luau
